@@ -1,0 +1,15 @@
+{
+  "name": "redb-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use redb-rattle, an embedded key-value store in one file for Rattle, after the Rust crate redb: tables of byte strings, write transactions, range reads, every function proved to do what its definition says, and commits proved to leave the old state or the new one after a crash at any point, under a stated model of the disk.",
+  "plugins": [
+    {
+      "name": "redb-rattle",
+      "source": "./",
+      "description": "Use redb-rattle, an embedded key-value store in one file for Rattle, after the Rust crate redb: tables of byte strings, write transactions, range reads, every function proved to do what its definition says, and commits proved to leave the old state or the new one after a crash at any point, under a stated model of the disk."
+    }
+  ]
+}

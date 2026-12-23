@@ -1,0 +1,1719 @@
+// Copyright 2026 The redb-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! An embedded key-value store in one file, after the redb crate: a copy-on-write B-tree with two commit slots.
+
+#![targets("x86_64-linux")]
+
+use std::marker::Model;
+
+/// A page of the tree: a leaf with its pairs of key and value in order, or a branch with its entries of separator and
+/// child page.
+#[derive(Drop)]
+pub enum Page {
+    Leaf(Vec<(Vec<u8>, Vec<u8>)>),
+    Branch(Vec<(Vec<u8>, u64)>),
+}
+
+/// Whether key `a` comes before key `b`, byte by byte, a prefix first.
+#[total]
+pub fn key_before(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.before a.now b.now }
+{
+    let mut i = 0;
+    while i < a.len() && i < b.len() {
+        if a[i] != b[i] {
+            return a[i] < b[i];
+        }
+        i += 1;
+    }
+    a.len() < b.len()
+}
+
+/// Whether keys `a` and `b` are the same bytes.
+#[total]
+pub fn key_same(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.same a.now b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// A copy of a byte string.
+#[total]
+pub fn copy_bytes(s: &[u8]) -> Vec<u8>
+    ensures { result ≡ s.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < s.len() {
+        out.push(s[i]);
+        i += 1;
+    }
+    out
+}
+
+/// A copy of a pair of key and value.
+#[total]
+pub fn copy_pair(p: &(Vec<u8>, Vec<u8>)) -> (Vec<u8>, Vec<u8>)
+    ensures { result ≡ p.now }
+{
+    (copy_bytes(&p.0), copy_bytes(&p.1))
+}
+
+/// A copy of the entries of a branch.
+#[total]
+pub fn copy_entries(es: &[(Vec<u8>, u64)]) -> Vec<(Vec<u8>, u64)>
+    ensures { result ≡ es.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < es.len() {
+        out.push((copy_bytes(&es[i].0), es[i].1));
+        i += 1;
+    }
+    out
+}
+
+/// The value of `k` in the pairs `m`, as `get` gives it.
+#[total]
+pub fn map_get(m: &[(Vec<u8>, Vec<u8>)], k: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.get m.now k.now }
+{
+    for p in m {
+        if key_same(&p.0, k) {
+            return Some(copy_bytes(&p.1));
+        }
+    }
+    None
+}
+
+/// The pairs `m` with `k` mapped to `v`, as `put` gives them.
+#[total]
+pub fn map_put(m: &[(Vec<u8>, Vec<u8>)], k: &[u8], v: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)>
+    ensures { result ≡ specs.put m.now k.now v.now }
+{
+    let mut out = Vec::new();
+    let mut done = false;
+    let mut i = 0;
+    while i < m.len() {
+        if done {
+            out.push(copy_pair(&m[i]));
+        } else if key_same(&m[i].0, k) {
+            out.push((copy_bytes(k), copy_bytes(v)));
+            done = true;
+        } else if key_before(k, &m[i].0) {
+            out.push((copy_bytes(k), copy_bytes(v)));
+            out.push(copy_pair(&m[i]));
+            done = true;
+        } else {
+            out.push(copy_pair(&m[i]));
+        }
+        i += 1;
+    }
+    if !done {
+        out.push((copy_bytes(k), copy_bytes(v)));
+    }
+    out
+}
+
+/// The pairs `m` without `k`, as `del` gives them.
+#[total]
+pub fn map_del(m: &[(Vec<u8>, Vec<u8>)], k: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)>
+    ensures { result ≡ specs.del m.now k.now }
+{
+    let mut out = Vec::new();
+    let mut done = false;
+    let mut i = 0;
+    while i < m.len() {
+        if done {
+            out.push(copy_pair(&m[i]));
+        } else if key_same(&m[i].0, k) {
+            done = true;
+        } else {
+            out.push(copy_pair(&m[i]));
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The pairs `m` with `k` set to the value in `u`, or removed if there is none, as `change` gives them.
+#[total]
+pub fn map_change(m: &[(Vec<u8>, Vec<u8>)], k: &[u8], u: &Option<Vec<u8>>) -> Vec<(Vec<u8>, Vec<u8>)>
+    ensures { result ≡ specs.change m.now k.now u.now }
+{
+    match u {
+        Some(v) => map_put(m, k, v),
+        None => map_del(m, k),
+    }
+}
+
+/// The place of the child that `k` goes to in a branch with entries `es`, as `route` gives it.
+#[total]
+pub fn route(es: &[(Vec<u8>, u64)], k: &[u8]) -> usize
+    ensures { result ≡ specs.route es.now k.now }
+{
+    let mut j = 0;
+    while j + 1 < es.len() {
+        if key_before(k, &es[j + 1].0) {
+            return j;
+        }
+        j += 1;
+    }
+    j
+}
+
+/// The child page at place `j` of a branch, as `child` gives it.
+#[total]
+pub fn child_of(es: &[(Vec<u8>, u64)], j: usize) -> u64
+    ensures { result ≡ specs.child es.now j }
+{
+    if j < es.len() {
+        es[j].1
+    } else {
+        0
+    }
+}
+
+/// What a search for `k` from page `i` finds, going down at most `n` pages, as `look` gives it.
+#[total]
+pub fn look(pages: &[Page], n: usize, i: u64, k: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.look pages.now n i k.now }
+{
+    let mut fuel = n;
+    let mut at = i;
+    while fuel > 0 {
+        if at >= pages.len() as u64 {
+            return None;
+        }
+        match &pages[at as usize] {
+            Page::Leaf(m) => return map_get(m, k),
+            Page::Branch(es) => {
+                let j = route(es, k);
+                at = child_of(es, j);
+            }
+        }
+        fuel -= 1;
+    }
+    None
+}
+
+/// Adds a written leaf with pairs `m` at the end of `pages`, split in two halves if it has more than 16 pairs. Gives
+/// the entries for its parent.
+#[total]
+pub fn leaf_out(pages: &mut Vec<Page>, m: Vec<(Vec<u8>, Vec<u8>)>) -> Vec<(Vec<u8>, u64)>
+    ensures pages { pages.new ≡ (specs.leaf_out pages.old m).0 }
+    ensures entries { result ≡ (specs.leaf_out pages.old m).1 }
+{
+    let at = pages.len() as u64;
+    let mut out = Vec::new();
+    if m.len() <= 16 {
+        pages.push(Page::Leaf(m));
+        out.push((Vec::new(), at));
+    } else {
+        let mut m = m;
+        let h = m.len() / 2;
+        let right = m.split_off(h);
+        let s = copy_bytes(&right[0].0);
+        pages.push(Page::Leaf(m));
+        pages.push(Page::Leaf(right));
+        out.push((Vec::new(), at));
+        out.push((s, at + 1));
+    }
+    out
+}
+
+/// Adds a written branch with entries `es` at the end of `pages`, split in two halves if it has more than 16
+/// entries. Gives the entries for its parent.
+#[total]
+pub fn branch_out(pages: &mut Vec<Page>, es: Vec<(Vec<u8>, u64)>) -> Vec<(Vec<u8>, u64)>
+    ensures pages { pages.new ≡ (specs.branch_out pages.old es).0 }
+    ensures entries { result ≡ (specs.branch_out pages.old es).1 }
+{
+    let at = pages.len() as u64;
+    let mut out = Vec::new();
+    if es.len() <= 16 {
+        pages.push(Page::Branch(es));
+        out.push((Vec::new(), at));
+    } else {
+        let mut es = es;
+        let h = es.len() / 2;
+        let right = es.split_off(h);
+        let s = copy_bytes(&right[0].0);
+        pages.push(Page::Branch(es));
+        pages.push(Page::Branch(right));
+        out.push((Vec::new(), at));
+        out.push((s, at + 1));
+    }
+    out
+}
+
+/// The entries `es` with the one at `j` put in place of `rs`, which keep its separator, as `replace` gives them.
+#[total]
+pub fn replace_at(es: Vec<(Vec<u8>, u64)>, j: usize, rs: Vec<(Vec<u8>, u64)>) -> Vec<(Vec<u8>, u64)>
+    ensures { result ≡ specs.replace es j rs }
+{
+    let mut es = es;
+    let mut rs = rs;
+    if j < es.len() {
+        let mut after = es.split_off(j + 1);
+        match es.pop() {
+            Some(e) => {
+                if rs.len() > 0 {
+                    rs[0].0 = e.0;
+                }
+            }
+            None => {}
+        }
+        es.append(&mut rs);
+        es.append(&mut after);
+    } else {
+        es.append(&mut rs);
+    }
+    es
+}
+
+/// A write of `k` from page `i` down: the pages on the way are written again at the end of `pages`, and no old page
+/// changes. Gives the entries for the parent, as `edit` gives them.
+#[total]
+pub fn edit(pages: &mut Vec<Page>, n: usize, i: u64, k: &[u8], u: &Option<Vec<u8>>) -> Vec<(Vec<u8>, u64)>
+    ensures pages { pages.new ≡ (specs.edit pages.old n i k.now u.now).0 }
+    ensures entries { result ≡ (specs.edit pages.old n i k.now u.now).1 }
+{
+    if n == 0 {
+        return Vec::new();
+    }
+    if i >= pages.len() as u64 {
+        return Vec::new();
+    }
+    let mut leaf = None;
+    let mut branch = None;
+    match &pages[i as usize] {
+        Page::Leaf(m) => leaf = Some(map_change(m, k, u)),
+        Page::Branch(es) => branch = Some(copy_entries(es)),
+    }
+    match leaf {
+        Some(m) => leaf_out(pages, m),
+        None => match branch {
+            Some(es) => {
+                let j = route(&es, k);
+                let c = child_of(&es, j);
+                let rs = edit(pages, n - 1, c, k, u);
+                let es = replace_at(es, j, rs);
+                branch_out(pages, es)
+            }
+            None => Vec::new(),
+        },
+    }
+}
+
+/// A write of `k` to the store whose root is page `r`: the new pages are added at the end and the new root is
+/// returned, as `write` gives them.
+#[total]
+pub fn write(pages: &mut Vec<Page>, r: u64, k: &[u8], u: &Option<Vec<u8>>) -> u64
+    requires { r < length pages.old }
+    ensures pages { pages.new ≡ (specs.write pages.old r k.now u.now).0 }
+    ensures root { result ≡ (specs.write pages.old r k.now u.now).1 }
+{
+    let rs = edit(pages, r as usize + 1, r, k, u);
+    if rs.len() == 1 {
+        child_of(&rs, 0)
+    } else {
+        let at = pages.len() as u64;
+        pages.push(Page::Branch(rs));
+        at
+    }
+}
+
+/// What a search for `k` in the store whose root is page `r` finds.
+#[total]
+pub fn lookup(pages: &[Page], r: u64, k: &[u8]) -> Option<Vec<u8>>
+    requires { r < length pages.now }
+    ensures { result ≡ specs.look pages.now (r + 1) r k.now }
+{
+    look(pages, r as usize + 1, r, k)
+}
+
+/// The pairs of `m` whose key is at least `lo` and before `hi`, in order, as `range` gives them.
+#[total]
+pub fn map_range(m: &[(Vec<u8>, Vec<u8>)], lo: &[u8], hi: &Option<Vec<u8>>) -> Vec<(Vec<u8>, Vec<u8>)>
+    ensures { result ≡ specs.range m.now lo.now hi.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < m.len() {
+        let keep = !key_before(&m[i].0, lo)
+            && match hi {
+                Some(h) => key_before(&m[i].0, h),
+                None => true,
+            };
+        if keep {
+            out.push(copy_pair(&m[i]));
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Adds the pairs of the tree from page `i` to `out`, in order, going down at most `n` pages, as `walk` gives them.
+#[total]
+pub fn walk_into(pages: &[Page], n: usize, i: u64, out: &mut Vec<(Vec<u8>, Vec<u8>)>)
+    ensures { out.new ≡ out.old ++ specs.walk pages.now n i }
+{
+    if n == 0 {
+        return;
+    }
+    if i >= pages.len() as u64 {
+        return;
+    }
+    match &pages[i as usize] {
+        Page::Leaf(m) => {
+            let mut j = 0;
+            while j < m.len() {
+                out.push(copy_pair(&m[j]));
+                j += 1;
+            }
+        }
+        Page::Branch(es) => {
+            let mut j = 0;
+            while j < es.len() {
+                walk_into(pages, n - 1, es[j].1, out);
+                j += 1;
+            }
+        }
+    }
+}
+
+/// Adds `n` as 8 bytes, the low byte first, as `u64` gives them.
+#[total]
+pub fn put_u64(out: &mut Vec<u8>, n: u64)
+    ensures { out.new ≡ out.old ++ specs.u64 n }
+{
+    let mut x = n;
+    let mut j: u32 = 0;
+    while j < 8 {
+        out.push((x % 256) as u8);
+        x /= 256;
+        j += 1;
+    }
+}
+
+/// Adds a byte string as its length and its bytes, as `encb` gives them.
+#[total]
+pub fn put_bytes(out: &mut Vec<u8>, s: &[u8])
+    ensures { out.new ≡ out.old ++ specs.encb s.now }
+{
+    put_u64(out, s.len() as u64);
+    let mut i = 0;
+    while i < s.len() {
+        out.push(s[i]);
+        i += 1;
+    }
+}
+
+/// Adds a page as `encp` gives it.
+#[total]
+pub fn put_page(out: &mut Vec<u8>, p: &Page)
+    ensures { out.new ≡ out.old ++ specs.encp p.now }
+{
+    match p {
+        Page::Leaf(m) => {
+            out.push(0);
+            put_u64(out, m.len() as u64);
+            let mut i = 0;
+            while i < m.len() {
+                put_bytes(out, &m[i].0);
+                put_bytes(out, &m[i].1);
+                i += 1;
+            }
+        }
+        Page::Branch(es) => {
+            out.push(1);
+            put_u64(out, es.len() as u64);
+            let mut i = 0;
+            while i < es.len() {
+                put_bytes(out, &es[i].0);
+                put_u64(out, es[i].1);
+                i += 1;
+            }
+        }
+    }
+}
+
+/// Adds the pages from place `from` on, as `encpages` gives them.
+#[total]
+pub fn put_pages(out: &mut Vec<u8>, pages: &[Page], from: usize)
+    ensures { out.new ≡ out.old ++ specs.encpages (drop from pages.now) }
+{
+    let mut i = from;
+    while i < pages.len() {
+        put_page(out, &pages[i]);
+        i += 1;
+    }
+}
+
+/// The 64-bit FNV-1a hash of `bs`, as `fnv` gives it from the standard offset.
+#[total]
+pub fn fnv64(bs: &[u8]) -> u64
+    ensures { result ≡ specs.fnv 14695981039346656037 bs.now }
+{
+    let mut h: u64 = 14695981039346656037;
+    let mut i = 0;
+    while i < bs.len() {
+        h = (h ^ bs[i] as u64).wrapping_mul(1099511628211);
+        i += 1;
+    }
+    h
+}
+
+/// The 32 bytes of a commit slot, as `encslot` gives them.
+#[total]
+pub fn slot_bytes(t: u64, r: u64, c: u64) -> Vec<u8>
+    ensures { result ≡ specs.encslot t r c }
+{
+    let mut out = Vec::new();
+    put_u64(&mut out, t);
+    put_u64(&mut out, r);
+    put_u64(&mut out, c);
+    let h = fnv64(&out);
+    put_u64(&mut out, h);
+    out
+}
+
+/// The number in the 8 bytes at `pos`, the low byte first, and the place after them, as `rd 8` reads them.
+#[total]
+pub fn get_u64(bs: &[u8], pos: usize) -> Option<(u64, usize)>
+    requires { pos ≤ length bs.now }
+    ensures reads { specs.Reads result bs.now (specs.rd 8 (drop pos bs.now)) }
+    ensures fits { specs.Fits result bs.now }
+{
+    if bs.len() - pos < 8 {
+        return None;
+    }
+    let b0 = bs[pos] as u64;
+    let b1 = bs[pos + 1] as u64;
+    let b2 = bs[pos + 2] as u64;
+    let b3 = bs[pos + 3] as u64;
+    let b4 = bs[pos + 4] as u64;
+    let b5 = bs[pos + 5] as u64;
+    let b6 = bs[pos + 6] as u64;
+    let b7 = bs[pos + 7] as u64;
+    let v = b0 + 256 * (b1 + 256 * (b2 + 256 * (b3 + 256 * (b4 + 256 * (b5 + 256 * (b6 + 256 * b7))))));
+    Some((v, pos + 8))
+}
+
+/// The byte string at `pos`, its length and then its bytes, and the place after it, as `rdb` reads it.
+#[total]
+pub fn get_bytes(bs: &[u8], pos: usize) -> Option<(Vec<u8>, usize)>
+    requires { pos ≤ length bs.now }
+    ensures reads { specs.Reads result bs.now (specs.rdb (drop pos bs.now)) }
+    ensures fits { specs.Fits result bs.now }
+{
+    let (x, p) = match get_u64(bs, pos) {
+        Some(it) => it,
+        None => return None,
+    };
+    if x > (bs.len() - p) as u64 {
+        return None;
+    }
+    let n = x as usize;
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < n {
+        out.push(bs[p + i]);
+        i += 1;
+    }
+    Some((out, p + n))
+}
+
+/// The `n` pairs of key and value at `pos`, and the place after them, as `dpairs` reads them.
+#[total]
+pub fn get_pairs(bs: &[u8], pos: usize, n: u64) -> Option<(Vec<(Vec<u8>, Vec<u8>)>, usize)>
+    requires { pos ≤ length bs.now }
+    ensures reads { specs.Reads result bs.now (specs.dpairs n (drop pos bs.now)) }
+    ensures fits { specs.Fits result bs.now }
+{
+    let mut acc = Vec::new();
+    let mut p = pos;
+    let mut c: u64 = 0;
+    while c < n {
+        let (k, p1) = match get_bytes(bs, p) {
+            Some(it) => it,
+            None => return None,
+        };
+        let (v, p2) = match get_bytes(bs, p1) {
+            Some(it) => it,
+            None => return None,
+        };
+        acc.push((k, v));
+        p = p2;
+        c += 1;
+    }
+    Some((acc, p))
+}
+
+/// The `n` entries of separator and child at `pos`, and the place after them, as `dents` reads them.
+#[total]
+pub fn get_entries(bs: &[u8], pos: usize, n: u64) -> Option<(Vec<(Vec<u8>, u64)>, usize)>
+    requires { pos ≤ length bs.now }
+    ensures reads { specs.Reads result bs.now (specs.dents n (drop pos bs.now)) }
+    ensures fits { specs.Fits result bs.now }
+{
+    let mut acc = Vec::new();
+    let mut p = pos;
+    let mut c: u64 = 0;
+    while c < n {
+        let (s, p1) = match get_bytes(bs, p) {
+            Some(it) => it,
+            None => return None,
+        };
+        let (x, p2) = match get_u64(bs, p1) {
+            Some(it) => it,
+            None => return None,
+        };
+        acc.push((s, x));
+        p = p2;
+        c += 1;
+    }
+    Some((acc, p))
+}
+
+/// The page at `pos`, and the place after it, as `dpage` reads it.
+#[total]
+pub fn get_page(bs: &[u8], pos: usize) -> Option<(Page, usize)>
+    requires { pos ≤ length bs.now }
+    ensures reads { specs.Reads result bs.now (specs.dpage (drop pos bs.now)) }
+    ensures fits { specs.Fits result bs.now }
+{
+    if pos >= bs.len() {
+        return None;
+    }
+    let t = bs[pos];
+    if t == 0 {
+        let (x, p) = match get_u64(bs, pos + 1) {
+            Some(it) => it,
+            None => return None,
+        };
+        match get_pairs(bs, p, x) {
+            Some((m, q)) => Some((Page::Leaf(m), q)),
+            None => None,
+        }
+    } else if t == 1 {
+        let (x, p) = match get_u64(bs, pos + 1) {
+            Some(it) => it,
+            None => return None,
+        };
+        match get_entries(bs, p, x) {
+            Some((es, q)) => Some((Page::Branch(es), q)),
+            None => None,
+        }
+    } else {
+        None
+    }
+}
+
+/// The `n` pages at `pos`, and the place after them, as `dpages` reads them.
+#[total]
+pub fn get_pages(bs: &[u8], pos: usize, n: u64) -> Option<(Vec<Page>, usize)>
+    requires { pos ≤ length bs.now }
+    ensures reads { specs.Reads result bs.now (specs.dpages n (drop pos bs.now)) }
+    ensures fits { specs.Fits result bs.now }
+{
+    let mut acc = Vec::new();
+    let mut p = pos;
+    let mut c: u64 = 0;
+    while c < n {
+        let (page, q) = match get_page(bs, p) {
+            Some(it) => it,
+            None => return None,
+        };
+        acc.push(page);
+        p = q;
+        c += 1;
+    }
+    Some((acc, p))
+}
+
+/// Whether the keys of `m` go up, as `sorted` says.
+#[total]
+pub fn pairs_sorted(m: &[(Vec<u8>, Vec<u8>)]) -> bool
+    ensures { result ≡ specs.sorted m.now }
+{
+    let mut i = 0;
+    while i + 1 < m.len() {
+        if !key_before(&m[i].0, &m[i + 1].0) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether `k` is at least `lo` and before `hi`, as `within` says.
+#[total]
+pub fn key_within(lo: &[u8], hi: &Option<Vec<u8>>, k: &[u8]) -> bool
+    ensures { result ≡ specs.within lo.now hi.now k.now }
+{
+    if key_before(k, lo) {
+        return false;
+    }
+    match hi {
+        Some(h) => key_before(k, h),
+        None => true,
+    }
+}
+
+/// Whether every key of `m` is at least `lo` and before `hi`, as `bounded` says.
+#[total]
+pub fn pairs_bounded(lo: &[u8], hi: &Option<Vec<u8>>, m: &[(Vec<u8>, Vec<u8>)]) -> bool
+    ensures { result ≡ specs.bounded lo.now hi.now m.now }
+{
+    let mut i = 0;
+    while i < m.len() {
+        if !key_within(lo, hi, &m[i].0) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// A copy of pairs of key and value.
+#[total]
+pub fn copy_pairs(m: &[(Vec<u8>, Vec<u8>)]) -> Vec<(Vec<u8>, Vec<u8>)>
+    ensures { result ≡ m.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < m.len() {
+        out.push(copy_pair(&m[i]));
+        i += 1;
+    }
+    out
+}
+
+/// What the tree at page `i` holds, if it is a tree whose keys are at least `lo` and before `hi`, as `tree` says.
+#[total]
+pub fn check_tree(pages: &[Page], n: usize, i: u64, lo: &[u8], hi: &Option<Vec<u8>>) -> Option<Vec<(Vec<u8>, Vec<u8>)>>
+    ensures { result ≡ specs.tree pages.now n i lo.now hi.now }
+{
+    if n == 0 {
+        return None;
+    }
+    if i >= pages.len() as u64 {
+        return None;
+    }
+    match &pages[i as usize] {
+        Page::Leaf(m) => {
+            if pairs_sorted(m) && pairs_bounded(lo, hi, m) {
+                Some(copy_pairs(m))
+            } else {
+                None
+            }
+        }
+        Page::Branch(es) => check_kids(pages, n - 1, i, lo, hi, es),
+    }
+}
+
+/// What the children of page `i`, with entries `es`, hold in order, as `kids` says.
+#[total]
+pub fn check_kids(
+    pages: &[Page],
+    n: usize,
+    i: u64,
+    lo: &[u8],
+    hi: &Option<Vec<u8>>,
+    es: &[(Vec<u8>, u64)],
+) -> Option<Vec<(Vec<u8>, Vec<u8>)>>
+    ensures { result ≡ specs.kids (specs.kid pages.now n i) lo.now hi.now es.now }
+{
+    if es.len() == 0 {
+        return None;
+    }
+    let mut acc = Vec::new();
+    let mut low = copy_bytes(lo);
+    let mut j = 0;
+    while j + 1 < es.len() {
+        let next = copy_bytes(&es[j + 1].0);
+        let fits = key_before(&low, &next)
+            && match hi {
+                Some(h) => key_before(&next, h),
+                None => true,
+            };
+        if !fits {
+            return None;
+        }
+        if es[j].1 >= i {
+            return None;
+        }
+        let upper = Some(copy_bytes(&next));
+        match check_tree(pages, n, es[j].1, &low, &upper) {
+            Some(m) => {
+                let mut m = m;
+                acc.append(&mut m);
+            }
+            None => return None,
+        }
+        low = next;
+        j += 1;
+    }
+    if es[j].1 >= i {
+        return None;
+    }
+    match check_tree(pages, n, es[j].1, &low, hi) {
+        Some(m) => {
+            let mut m = m;
+            acc.append(&mut m);
+            Some(acc)
+        }
+        None => None,
+    }
+}
+
+/// The bytes from `off` on, at most `n` of them.
+#[total]
+pub fn copy_range(f: &[u8], off: usize, n: usize) -> Vec<u8>
+    ensures { result ≡ take n (drop off f.now) }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < n && off < f.len() && i < f.len() - off {
+        out.push(f[off + i]);
+        i += 1;
+    }
+    out
+}
+
+/// The checksum of a commit slot, as `cks` gives it.
+#[total]
+pub fn checksum(t: u64, r: u64, c: u64) -> u64
+    ensures { result ≡ specs.cks t r c }
+{
+    let mut out = Vec::new();
+    put_u64(&mut out, t);
+    put_u64(&mut out, r);
+    put_u64(&mut out, c);
+    fnv64(&out)
+}
+
+/// The transaction number, root and number of pages in commit slot `j` of the file `f`, if its checksum holds, as
+/// `dslot` reads them.
+#[total]
+pub fn read_slot(f: &[u8], j: usize) -> Option<(u64, u64, u64)>
+    requires { j ≤ 1 }
+    ensures { result ≡ specs.dslot (specs.slot_at f.now j) }
+{
+    let s = copy_range(f, 8 + 32 * j, 32);
+    let (t, p1) = match get_u64(&s, 0) {
+        Some(it) => it,
+        None => return None,
+    };
+    let (r, p2) = match get_u64(&s, p1) {
+        Some(it) => it,
+        None => return None,
+    };
+    let (c, p3) = match get_u64(&s, p2) {
+        Some(it) => it,
+        None => return None,
+    };
+    let (x, _p4) = match get_u64(&s, p3) {
+        Some(it) => it,
+        None => return None,
+    };
+    if x == checksum(t, r, c) {
+        Some((t, r, c))
+    } else {
+        None
+    }
+}
+
+/// The slot that a reader takes, as `pick` gives it: its place, transaction number, root and number of pages.
+#[total]
+pub fn pick_slot(a: Option<(u64, u64, u64)>, b: Option<(u64, u64, u64)>) -> Option<(u64, u64, u64, u64)>
+    ensures { result ≡ specs.pick a b }
+{
+    match a {
+        Some(x) => match b {
+            Some(y) => {
+                if y.0 <= x.0 {
+                    Some((0, x.0, x.1, x.2))
+                } else {
+                    Some((1, y.0, y.1, y.2))
+                }
+            }
+            None => Some((0, x.0, x.1, x.2)),
+        },
+        None => match b {
+            Some(y) => Some((1, y.0, y.1, y.2)),
+            None => None,
+        },
+    }
+}
+
+/// What the bytes `f` of a file hold, as `opened` says: the slot in use, the transaction number, the root, the pages
+/// and where they end, or nothing if they hold no store. It reads any bytes, and ends.
+#[total]
+pub fn open_bytes(f: &[u8]) -> Option<(u64, u64, u64, Vec<Page>, usize)>
+    ensures { result ≡ specs.opened f.now }
+{
+    let head = copy_range(f, 0, 8);
+    let magic: Vec<u8> = magic_bytes();
+    if !key_same(&head, &magic) {
+        return None;
+    }
+    let s = match pick_slot(read_slot(f, 0), read_slot(f, 1)) {
+        Some(it) => it,
+        None => return None,
+    };
+    let start = if f.len() < 72 { f.len() } else { 72 };
+    let (pages, q) = match get_pages(f, start, s.3) {
+        Some(it) => it,
+        None => return None,
+    };
+    if s.3 <= s.2 {
+        return None;
+    }
+    let empty: Vec<u8> = Vec::new();
+    let none: Option<Vec<u8>> = None;
+    match check_tree(&pages, s.2 as usize + 1, s.2, &empty, &none) {
+        Some(_) => Some((s.0, s.1, s.2, pages, q)),
+        None => None,
+    }
+}
+
+/// The 8 bytes at the start of every store file.
+#[total]
+pub fn magic_bytes() -> Vec<u8>
+    ensures { result ≡ specs.magic }
+{
+    let mut m = Vec::new();
+    m.push(114);
+    m.push(100);
+    m.push(98);
+    m.push(114);
+    m.push(97);
+    m.push(116);
+    m.push(116);
+    m.push(108);
+    m
+}
+
+/// What can go wrong.
+#[derive(Drop)]
+pub enum Error {
+    /// The storage failed to read, write or sync.
+    Io,
+    /// The bytes hold no store.
+    Corrupted,
+    /// An earlier commit failed, so the store takes no more commits; open the storage again.
+    Broken,
+    /// A read transaction found no table of that name.
+    NoTable,
+    /// The numbers of transactions ran out, or a page is too large to write.
+    Full,
+}
+
+/// One step in the history of a storage: a write of bytes at an offset, or a sync.
+#[derive(Drop)]
+pub enum Event {
+    Write(u64, Vec<u8>),
+    Sync,
+}
+
+/// Where a store keeps its bytes, as the crate's `StorageBackend`: a file, or memory.
+pub trait Storage {
+    /// What a read sees.
+    ghost bytes: { Self → List ℕ };
+    /// Every write and sync so far, in order. A crash keeps what the last sync made durable, and any part of the writes
+    /// after it: `specs.image` gives the bytes that may be left.
+    ghost log: { Self → List types.Event };
+    /// Whether reads, writes and syncs may fail.
+    ghost faulty: { Self → Bool };
+
+    /// All the bytes.
+    fn read_all(&self) -> Result<Vec<u8>, Error>
+        ensures { specs.ReadAll (bytes self.now) (faulty self.now) result };
+
+    /// Writes `bs` at `off`.
+    fn write(&mut self, off: u64, bs: &[u8]) -> Result<(), Error>
+        requires { off ≤ length (bytes self.old) }
+        ensures {
+            (faulty self.new ≡ faulty self.old) × specs.Wrote (bytes self.old) (log self.old) off bs.now
+              (faulty self.old) result (bytes self.new) (log self.new)
+        };
+
+    /// Makes what reads see durable.
+    fn sync(&mut self) -> Result<(), Error>
+        ensures {
+            (faulty self.new ≡ faulty self.old) × specs.Synced (bytes self.old) (log self.old) (faulty self.old) result
+              (bytes self.new) (log self.new)
+        };
+}
+
+/// Storage in memory, which never fails: the bytes that reads see, and its history, which the contracts state crashes
+/// with.
+#[derive(Drop)]
+pub struct MemStorage {
+    data: Vec<u8>,
+    log: Vec<Event>,
+}
+
+impl Storage for MemStorage {
+    ghost bytes = { λ it. it.data };
+    ghost log = { λ it. it.log };
+    ghost faulty = { λ it. false };
+
+    #[total]
+    fn read_all(&self) -> Result<Vec<u8>, Error> {
+        Ok(copy_bytes(&self.data))
+    }
+
+    #[total]
+    fn write(&mut self, off: u64, bs: &[u8]) -> Result<(), Error> {
+        write_in(&mut self.data, off, bs);
+        self.log.push(Event::Write(off, copy_bytes(bs)));
+        Ok(())
+    }
+
+    #[total]
+    fn sync(&mut self) -> Result<(), Error> {
+        self.log.push(Event::Sync);
+        Ok(())
+    }
+}
+
+impl MemStorage {
+    /// Empty storage.
+    #[total]
+    pub fn new() -> MemStorage
+        ensures { result.data ≡ [] }
+    {
+        MemStorage { data: Vec::new(), log: Vec::new() }
+    }
+
+    /// Storage that holds `bytes`, with no history.
+    #[total]
+    pub fn from_bytes(bytes: &[u8]) -> MemStorage
+        ensures { (result.data ≡ bytes.now) × (result.log ≡ []) }
+    {
+        MemStorage { data: copy_bytes(bytes), log: Vec::new() }
+    }
+
+    /// What a read sees.
+    #[total]
+    pub fn contents(&self) -> Vec<u8>
+        ensures { result ≡ self.now.data }
+    {
+        copy_bytes(&self.data)
+    }
+
+    /// How many writes and syncs it has had.
+    #[total]
+    pub fn events(&self) -> usize
+        ensures { result ≡ length self.now.log }
+    {
+        self.log.len()
+    }
+
+    /// Its writes and syncs, in order: the history that the contracts of `Storage` speak of.
+    #[total]
+    pub fn history(&self) -> &[Event]
+        ensures { result.now ≡ self.now.log }
+    {
+        &self.log
+    }
+}
+
+/// A store in a `Storage`: the state that the slot in use names, decoded. Its invariant: the root holds a tree, and
+/// unless a commit failed, the storage holds just this state and its history ends with a sync.
+#[derive(Drop)]
+#[keyed_by(Storage)]
+pub struct Database<S: Storage> {
+    storage: S,
+    slot: u64,
+    txid: u64,
+    root: u64,
+    pages: Vec<Page>,
+    end: u64,
+    broken: bool,
+    ghost good: {
+        specs.Good (S-Storage.bytes storage) (S-Storage.log storage) broken (slot, txid, root, pages, end)
+    },
+}
+
+/// What clauses see of a store: its storage, its state, what it holds, and whether a commit failed.
+impl<S: Storage> Model for Database<S> {
+    ghost Value = { S × specs.State × specs.Map × Bool };
+    ghost Database = {
+        λ storage slot txid root pages end broken. (storage, (slot, txid, root, pages, end), specs.mapof pages root, broken)
+    };
+}
+
+impl<S: Storage + Drop> Database<S> {
+    /// Opens the store in `storage`: syncs it, then reads it. An error if the sync or the read fails, or if the bytes
+    /// hold no store.
+    #[total]
+    pub fn open(storage: S) -> Result<Database<S>, Error>
+        ensures { specs.Opened (S-Storage.bytes storage) (S-Storage.faulty storage) result }
+    {
+        let mut storage = storage;
+        match storage.sync() {
+            Ok(_) => {}
+            Err(e) => return Err(e),
+        }
+        let bytes = match storage.read_all() {
+            Ok(it) => it,
+            Err(e) => return Err(e),
+        };
+        match open_bytes(&bytes) {
+            Some(d) => Ok(Database {
+                storage,
+                slot: d.0,
+                txid: d.1,
+                root: d.2,
+                pages: d.3,
+                end: d.4 as u64,
+                broken: false,
+            }),
+            None => Err(Error::Corrupted),
+        }
+    }
+
+    /// Opens the store in `storage`, or makes a new one there if it holds no bytes: syncs it, then reads it. An error
+    /// if a sync, read or write fails, or if the bytes are there but hold no store.
+    #[total]
+    pub fn create(storage: S) -> Result<Database<S>, Error>
+        ensures { specs.Created (S-Storage.bytes storage) (S-Storage.faulty storage) result }
+    {
+        let mut storage = storage;
+        match storage.sync() {
+            Ok(_) => {}
+            Err(e) => return Err(e),
+        }
+        let bytes = match storage.read_all() {
+            Ok(it) => it,
+            Err(e) => return Err(e),
+        };
+        if let Some(d) = open_bytes(&bytes) {
+            return Ok(Database {
+                storage,
+                slot: d.0,
+                txid: d.1,
+                root: d.2,
+                pages: d.3,
+                end: d.4 as u64,
+                broken: false,
+            });
+        }
+        let fresh = fresh_bytes();
+        if !starts_with(&fresh, &bytes) {
+            return Err(Error::Corrupted);
+        }
+        match storage.write(0, &fresh) {
+            Ok(_) => {}
+            Err(e) => return Err(e),
+        }
+        match storage.sync() {
+            Ok(_) => {}
+            Err(e) => return Err(e),
+        }
+        let mut pages = Vec::new();
+        pages.push(Page::Leaf(Vec::new()));
+        Ok(Database { storage, slot: 0, txid: 1, root: 0, pages, end: fresh.len() as u64, broken: false })
+    }
+}
+
+/// The bytes of a new store.
+#[total]
+pub fn fresh_bytes() -> Vec<u8>
+    ensures { result ≡ specs.fresh }
+{
+    let mut out = magic_bytes();
+    let mut s0 = slot_bytes(1, 0, 1);
+    out.append(&mut s0);
+    let mut s1 = slot_bytes(0, 0, 1);
+    out.append(&mut s1);
+    let mut pages = Vec::new();
+    pages.push(Page::Leaf(Vec::new()));
+    put_pages(&mut out, &pages, 0);
+    out
+}
+
+
+/// The bytes of `a`, then those of `b`.
+#[total]
+pub fn join_bytes(a: &[u8], b: &[u8]) -> Vec<u8>
+    ensures { result ≡ a.now ++ b.now }
+{
+    let mut out = copy_bytes(a);
+    let mut i = 0;
+    while i < b.len() {
+        out.push(b[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Whether `a` starts with `p`.
+#[total]
+pub fn starts_with(a: &[u8], p: &[u8]) -> bool
+    ensures { result ≡ specs.same (take (length p.now) a.now) p.now }
+{
+    let head = copy_range(a, 0, p.len());
+    key_same(&head, p)
+}
+
+/// The pairs of `m` whose key starts with `p`, with that start taken off: what a table holds.
+#[total]
+pub fn table_pairs(m: &[(Vec<u8>, Vec<u8>)], p: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)>
+    ensures { result ≡ specs.tview p.now m.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < m.len() {
+        if starts_with(&m[i].0, p) {
+            let k = copy_range(&m[i].0, p.len(), m[i].0.len());
+            out.push((k, copy_bytes(&m[i].1)));
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The start of every key of table `name` in the store.
+#[total]
+pub fn table_prefix(name: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.tpre name.now }
+{
+    let mut out = Vec::new();
+    put_bytes(&mut out, name);
+    out.push(1);
+    out
+}
+
+/// The key that marks that table `name` is there.
+#[total]
+pub fn table_mark(name: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.tmark name.now }
+{
+    let mut out = Vec::new();
+    put_bytes(&mut out, name);
+    out.push(0);
+    out
+}
+
+/// A table of a store, by its name, as the crate's `TableDefinition`. Keys and values are byte strings.
+#[derive(Drop)]
+pub struct Table {
+    name: Vec<u8>,
+    prefix: Vec<u8>,
+    ghost is_prefix: { prefix ≡ specs.tpre name },
+}
+
+/// What clauses see of a table: its name.
+impl Model for Table {
+    ghost Value = { specs.Bytes };
+    ghost Table = { λ name prefix. name };
+}
+
+impl Table {
+    /// The table called `name`.
+    #[total]
+    pub fn new(name: &[u8]) -> Table
+        ensures { result ≡ name.now }
+    {
+        Table { name: copy_bytes(name), prefix: table_prefix(name) }
+    }
+}
+
+/// What table `t` holds of what `pages` hold from `root`.
+#[total]
+fn table_get(pages: &[Page], root: u64, t: &Table, k: &[u8]) -> Option<Vec<u8>>
+    requires { specs.content pages.now root ≢ None }
+    ensures { result ≡ specs.get (specs.tview (specs.tpre t.now) (specs.mapof pages.now root)) k.now }
+{
+    let key = join_bytes(&t.prefix, k);
+    lookup(pages, root, &key)
+}
+
+/// The pairs of table `t` with keys at least `lo` and before `hi`, in order.
+#[total]
+fn table_range(pages: &[Page], root: u64, t: &Table, lo: &[u8], hi: &Option<Vec<u8>>) -> Vec<(Vec<u8>, Vec<u8>)>
+    requires { specs.content pages.now root ≢ None }
+    ensures { result ≡ specs.range (specs.tview (specs.tpre t.now) (specs.mapof pages.now root)) lo.now hi.now }
+{
+    let mut all = Vec::new();
+    walk_into(pages, root as usize + 1, root, &mut all);
+    let mine = table_pairs(&all, &t.prefix);
+    map_range(&mine, lo, hi)
+}
+
+/// A read transaction: a view of the last commit, as the crate's `ReadTransaction`.
+#[derive(Drop)]
+#[keyed_by(Storage)]
+pub struct ReadTransaction<'a, S: Storage> {
+    db: &'a Database<S>,
+}
+
+/// What clauses see of a read transaction: what its store holds.
+impl<'a, S: Storage> Model for ReadTransaction<'a, S> {
+    ghost Value = { specs.Map };
+    ghost ReadTransaction = { λ db. db.now.2 };
+}
+
+impl<S: Storage + Drop> Database<S> {
+    /// A read transaction of what the last commit left.
+    #[total]
+    pub fn begin_read(&self) -> ReadTransaction<'_, S>
+        ensures { result ≡ self.now.2 }
+    {
+        ReadTransaction { db: self }
+    }
+}
+
+impl<'a, S: Storage> ReadTransaction<'a, S> {
+    /// Table `name`, if a write transaction has opened it.
+    #[total]
+    pub fn open_table(&self, name: &[u8]) -> Result<Table, Error>
+        ensures { specs.TableOpened self.now name.now result }
+    {
+        let mark = table_mark(name);
+        match lookup(&self.db.pages, self.db.root, &mark) {
+            Some(_) => Ok(Table::new(name)),
+            None => Err(Error::NoTable),
+        }
+    }
+
+    /// The value of key `k` in table `t`.
+    #[total]
+    pub fn get(&self, t: &Table, k: &[u8]) -> Option<Vec<u8>>
+        ensures { result ≡ specs.get (specs.tview (specs.tpre t.now) self.now) k.now }
+    {
+        table_get(&self.db.pages, self.db.root, t, k)
+    }
+
+    /// The pairs of table `t` with keys at least `lo` and before `hi` (or all from `lo` if there is no `hi`), in order.
+    #[total]
+    pub fn range(&self, t: &Table, lo: &[u8], hi: &Option<Vec<u8>>) -> Vec<(Vec<u8>, Vec<u8>)>
+        ensures { result ≡ specs.range (specs.tview (specs.tpre t.now) self.now) lo.now hi.now }
+    {
+        table_range(&self.db.pages, self.db.root, t, lo, hi)
+    }
+}
+
+/// Whether every key and value of `m` has a length that 8 bytes can hold, as `fitpairs` says.
+#[total]
+fn pairs_fit(m: &[(Vec<u8>, Vec<u8>)]) -> bool
+    ensures { result ≡ specs.fitpairs m.now }
+{
+    let mut i = 0;
+    while i < m.len() {
+        if !(m[i].0.len() as u64 <= u64::MAX && m[i].1.len() as u64 <= u64::MAX) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether every separator of `es` has a length that 8 bytes can hold, as `fitents` says.
+#[total]
+fn entries_fit(es: &[(Vec<u8>, u64)]) -> bool
+    ensures { result ≡ specs.fitents es.now }
+{
+    let mut i = 0;
+    while i < es.len() {
+        if !(es[i].0.len() as u64 <= u64::MAX && es[i].1 <= u64::MAX) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether page `p` can be written, as `fits` says.
+#[total]
+fn page_fits(p: &Page) -> bool
+    ensures { result ≡ specs.fits p.now }
+{
+    match p {
+        Page::Leaf(m) => {
+            if m.len() as u64 <= u64::MAX {
+                pairs_fit(m)
+            } else {
+                false
+            }
+        }
+        Page::Branch(es) => {
+            if es.len() as u64 <= u64::MAX {
+                entries_fit(es)
+            } else {
+                false
+            }
+        }
+    }
+}
+
+/// Whether the pages from `from` on can be written, as `fitall` says.
+#[total]
+fn pages_fit(pages: &[Page], from: usize) -> bool
+    ensures { result ≡ specs.fitall (drop from pages.now) }
+{
+    let mut i = from;
+    while i < pages.len() {
+        if !page_fits(&pages[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// A write transaction, as the crate's `WriteTransaction`: it owns the store while it is open, and gives it back
+/// when it commits or aborts. Its pages are the store's, then those that its writes added.
+#[derive(Drop)]
+#[keyed_by(Storage)]
+pub struct WriteTransaction<S: Storage> {
+    storage: S,
+    slot: u64,
+    txid: u64,
+    root0: u64,
+    end: u64,
+    broken: bool,
+    pages: Vec<Page>,
+    base: usize,
+    root: u64,
+    ghost good: {
+        (base ≤ length pages)
+          × specs.Good (S-Storage.bytes storage) (S-Storage.log storage) broken (slot, txid, root0, take base pages, end)
+          × (specs.content pages root ≢ None)
+    },
+}
+
+/// What clauses see of a write transaction: its storage, the state of the last commit, what it holds now, whether a
+/// commit failed, and its pages and root.
+impl<S: Storage> Model for WriteTransaction<S> {
+    ghost Value = { S × specs.State × specs.Map × Bool × specs.Pages × ℕ };
+    ghost WriteTransaction = {
+        λ storage slot txid root0 end broken pages base root.
+          (storage, (slot, txid, root0, take base pages, end), specs.mapof pages root, broken, pages, root)
+    };
+}
+
+impl<S: Storage + Drop> Database<S> {
+    /// A write transaction, which holds what the last commit left. It owns the store until it commits or aborts.
+    #[total]
+    pub fn begin_write(self) -> WriteTransaction<S>
+        ensures { (result.0 ≡ self.0) × (result.1 ≡ self.1) × (result.2 ≡ self.2) × (result.3 ≡ self.3) }
+    {
+        let Database { storage, slot, txid, root, pages, end, broken } = self;
+        let base = pages.len();
+        WriteTransaction { storage, slot, txid, root0: root, end, broken, pages, base, root }
+    }
+}
+
+impl<S: Storage + Drop> WriteTransaction<S> {
+    /// Writes `u` at key `key` of the store: a value, or none to remove it.
+    #[total]
+    fn put_key(&mut self, key: &[u8], u: &Option<Vec<u8>>)
+        ensures {
+            (self.new.2 ≡ specs.change self.old.2 key.now u.now)
+              × (self.new.0 ≡ self.old.0) × (self.new.1 ≡ self.old.1) × (self.new.3 ≡ self.old.3)
+        }
+    {
+        self.root = write(&mut self.pages, self.root, key, u);
+    }
+
+    /// Table `name`, which is there from now on.
+    #[total]
+    pub fn open_table(&mut self, name: &[u8]) -> Table
+        ensures {
+            (result ≡ name.now) × (self.new.2 ≡ specs.topen self.old.2 name.now)
+              × (self.new.0 ≡ self.old.0) × (self.new.1 ≡ self.old.1) × (self.new.3 ≡ self.old.3)
+        }
+    {
+        let mark = table_mark(name);
+        if lookup(&self.pages, self.root, &mark).is_none() {
+            self.put_key(&mark, &Some(Vec::new()));
+        }
+        Table::new(name)
+    }
+
+    /// Sets key `k` of table `t` to `v`, and gives the value it had.
+    #[total]
+    pub fn insert(&mut self, t: &Table, k: &[u8], v: &[u8]) -> Option<Vec<u8>>
+        ensures {
+            (result ≡ specs.get (specs.tview (specs.tpre t.now) self.old.2) k.now)
+              × (self.new.2 ≡ specs.put self.old.2 (specs.tpre t.now ++ k.now) v.now)
+              × (self.new.0 ≡ self.old.0) × (self.new.1 ≡ self.old.1) × (self.new.3 ≡ self.old.3)
+        }
+    {
+        let old = table_get(&self.pages, self.root, t, k);
+        let key = join_bytes(&t.prefix, k);
+        self.put_key(&key, &Some(copy_bytes(v)));
+        old
+    }
+
+    /// Removes key `k` of table `t`, and gives the value it had.
+    #[total]
+    pub fn remove(&mut self, t: &Table, k: &[u8]) -> Option<Vec<u8>>
+        ensures {
+            (result ≡ specs.get (specs.tview (specs.tpre t.now) self.old.2) k.now)
+              × (self.new.2 ≡ specs.del self.old.2 (specs.tpre t.now ++ k.now))
+              × (self.new.0 ≡ self.old.0) × (self.new.1 ≡ self.old.1) × (self.new.3 ≡ self.old.3)
+        }
+    {
+        let old = table_get(&self.pages, self.root, t, k);
+        let key = join_bytes(&t.prefix, k);
+        self.put_key(&key, &None);
+        old
+    }
+
+    /// The value of key `k` in table `t`, with this transaction's writes.
+    #[total]
+    pub fn get(&self, t: &Table, k: &[u8]) -> Option<Vec<u8>>
+        ensures { result ≡ specs.get (specs.tview (specs.tpre t.now) self.now.2) k.now }
+    {
+        table_get(&self.pages, self.root, t, k)
+    }
+
+    /// The pairs of table `t` with keys at least `lo` and before `hi`, in order, with this transaction's writes.
+    #[total]
+    pub fn range(&self, t: &Table, lo: &[u8], hi: &Option<Vec<u8>>) -> Vec<(Vec<u8>, Vec<u8>)>
+        ensures { result ≡ specs.range (specs.tview (specs.tpre t.now) self.now.2) lo.now hi.now }
+    {
+        table_range(&self.pages, self.root, t, lo, hi)
+    }
+
+    /// Makes this transaction's writes durable, and gives the store back. It writes the new pages after the old ones,
+    /// syncs, writes the new slot over the slot not in use, and syncs again. If a write or a sync fails, the store
+    /// holds the last commit and takes no more commits; open the storage again to see which state it kept. `crash`:
+    /// whatever part of its events reached the storage before a crash, the bytes left open to the old map or the new
+    /// one, if a torn slot fails its checksum; after `Ok`, to the new state.
+    #[total]
+    pub fn commit(self) -> (Database<S>, Result<(), Error>)
+        ensures { specs.Committing self (S-Storage.bytes self.0) (S-Storage.bytes result.0.0) (S-Storage.faulty self.0) result }
+        ensures crash {
+            specs.CrashSafe self (S-Storage.bytes self.0) (S-Storage.log self.0) (S-Storage.log result.0.0) result
+        }
+    {
+        let WriteTransaction { storage, slot, txid, root0, end, broken, pages, base, root } = self;
+        let mut storage = storage;
+        let mut pages = pages;
+        if broken {
+            let _added = pages.split_off(base);
+            return (Database { storage, slot, txid, root: root0, pages, end, broken: true }, Err(Error::Broken));
+        }
+        let mut out = Vec::new();
+        put_pages(&mut out, &pages, base);
+        if txid == u64::MAX || !pages_fit(&pages, base) || out.len() as u64 > u64::MAX - end {
+            let _added = pages.split_off(base);
+            return (Database { storage, slot, txid, root: root0, pages, end, broken: false }, Err(Error::Full));
+        }
+        let next = if slot == 0 { 1 } else { 0 };
+        let sb = slot_bytes(txid + 1, root, pages.len() as u64);
+        let n = out.len() as u64;
+        let evs = commit_events(end, out, 8 + 32 * next, sb);
+        let (done, _count) = run_events(&mut storage, &evs);
+        match done {
+            Ok(_) => {}
+            Err(e) => {
+                let _added = pages.split_off(base);
+                return (Database { storage, slot, txid, root: root0, pages, end, broken: true }, Err(e));
+            }
+        }
+        let new_end = end + n;
+        (Database { storage, slot: next, txid: txid + 1, root, pages, end: new_end, broken: false }, Ok(()))
+    }
+
+    /// Drops this transaction's writes, and gives the store back as the last commit left it.
+    #[total]
+    pub fn abort(self) -> Database<S>
+        ensures {
+            (result.0 ≡ self.0) × (result.1 ≡ self.1) × (result.2 ≡ specs.mapof self.1.3 self.1.2) × (result.3 ≡ self.3)
+        }
+    {
+        let WriteTransaction { storage, slot, txid, root0, end, broken, mut pages, base, root: _ } = self;
+        let _added = pages.split_off(base);
+        Database { storage, slot, txid, root: root0, pages, end, broken }
+    }
+}
+
+/// Writes `bs` over `data` from `off` on, in place, and appends what goes past the end.
+#[total]
+pub fn write_in(data: &mut Vec<u8>, off: u64, bs: &[u8])
+    requires { off ≤ length data.old }
+    ensures { data.new ≡ specs.put_at data.old off bs.now }
+{
+    let n = data.len();
+    let o = if (off as usize) < n { off as usize } else { n };
+    let mut i = 0;
+    while i < bs.len() && o + i < n {
+        data[o + i] = bs[i];
+        i += 1;
+    }
+    let mut tail = copy_range(bs, i, bs.len() - i);
+    data.append(&mut tail);
+}
+
+/// The events of a commit, in order: the new pages at the end of the old ones, a sync, the new slot over the slot not
+/// in use, and a sync.
+#[total]
+pub fn commit_events(end: u64, out: Vec<u8>, at: u64, slot: Vec<u8>) -> Vec<Event>
+    ensures { result ≡ specs.commit_evs end out at slot }
+{
+    let mut evs = Vec::new();
+    evs.push(Event::Write(end, out));
+    evs.push(Event::Sync);
+    evs.push(Event::Write(at, slot));
+    evs.push(Event::Sync);
+    evs
+}
+
+/// Does the events `evs` to `storage` in order, and stops at the first that fails. Gives how many it did: a write that
+/// failed counts, since it may have written some of its bytes, and a sync that failed does not.
+#[total]
+pub fn run_events<S: Storage + Drop>(storage: &mut S, evs: &[Event]) -> (Result<(), Error>, usize)
+    requires { specs.inb (S-Storage.bytes storage.old) evs.now ≡ true }
+    ensures {
+        (S-Storage.faulty storage.new ≡ S-Storage.faulty storage.old)
+          × (S-Storage.log storage.new ≡ S-Storage.log storage.old ++ take result.1 evs.now)
+          × specs.Ran (S-Storage.bytes storage.old) evs.now (S-Storage.faulty storage.old) result (S-Storage.bytes storage.new)
+    }
+{
+    let mut i = 0;
+    while i < evs.len() {
+        match &evs[i] {
+            Event::Write(off, bs) => match storage.write(*off, bs) {
+                Ok(_) => {}
+                Err(e) => return (Err(e), i + 1),
+            },
+            Event::Sync => match storage.sync() {
+                Ok(_) => {}
+                Err(e) => return (Err(e), i),
+            },
+        }
+        i += 1;
+    }
+    (Ok(()), i)
+}
+
+/// Writes `bs` at `off` of `file`; false if that fails. Not proved: it calls the operating system.
+#[unconfined]
+fn file_write(file: &std::fs::File, off: u64, bs: &[u8]) -> bool {
+    std::os::unix::fs::FileExt::write_all_at(file, bs, off).is_ok()
+}
+
+/// Makes the data of `file` durable; false if that fails. Not proved: it calls the operating system.
+#[unconfined]
+fn file_sync(file: &std::fs::File) -> bool {
+    file.sync_data().is_ok()
+}
+
+/// Opens or creates the file at `path` for reading and writing, with its bytes. Not proved: it calls the operating
+/// system.
+#[unconfined]
+fn file_open(path: &str) -> Option<(std::fs::File, Vec<u8>)> {
+    let mut file = match std::fs::OpenOptions::new().read(true).write(true).create(true).open(path) {
+        Ok(it) => it,
+        Err(_) => return None,
+    };
+    let mut bytes = Vec::new();
+    match std::io::Read::read_to_end(&mut file, &mut bytes) {
+        Ok(_) => Some((file, bytes)),
+        Err(_) => None,
+    }
+}
+
+/// Storage in a file, as the crate's `FileBackend`, with a copy of its bytes in memory. Its methods call the operating
+/// system, so their contracts are assumed, not proved: the tests check them.
+#[derive(Drop)]
+pub struct FileStorage {
+    file: std::fs::File,
+    mirror: Vec<u8>,
+    log: Vec<Event>,
+}
+
+impl Storage for FileStorage {
+    ghost bytes = { λ it. it.mirror };
+    ghost log = { λ it. it.log };
+    ghost faulty = { λ it. true };
+
+    #[unconfined]
+    fn read_all(&self) -> Result<Vec<u8>, Error> {
+        Ok(copy_bytes(&self.mirror))
+    }
+
+    #[unconfined]
+    fn write(&mut self, off: u64, bs: &[u8]) -> Result<(), Error> {
+        if !file_write(&self.file, off, bs) {
+            self.log.push(Event::Write(off, copy_bytes(bs)));
+            return Err(Error::Io);
+        }
+        write_in(&mut self.mirror, off, bs);
+        self.log.push(Event::Write(off, copy_bytes(bs)));
+        Ok(())
+    }
+
+    #[unconfined]
+    fn sync(&mut self) -> Result<(), Error> {
+        if !file_sync(&self.file) {
+            return Err(Error::Io);
+        }
+        self.log.push(Event::Sync);
+        Ok(())
+    }
+}
+
+impl FileStorage {
+    /// Opens or creates the file at `path`, with an empty history, so what it holds counts as synced only after the
+    /// store's first sync. It does not sync the folder of a new file. Not total: it calls the operating system, which
+    /// may not return.
+    #[unconfined]
+    #[partial]
+    pub fn open(path: &str) -> Result<FileStorage, Error> {
+        match file_open(path) {
+            Some((file, bytes)) => Ok(FileStorage { file, mirror: bytes, log: Vec::new() }),
+            None => Err(Error::Io),
+        }
+    }
+}
+
+impl<S: Storage + Drop> Database<S> {
+    /// The storage, to look at.
+    #[total]
+    pub fn storage(&self) -> &S
+        ensures { result.now ≡ self.now.0 }
+    {
+        &self.storage
+    }
+
+    /// The storage, to keep: the store is closed.
+    #[total]
+    pub fn into_storage(self) -> S
+        ensures { result ≡ self.0 }
+    {
+        let Database { storage, slot: _, txid: _, root: _, pages: _, end: _, broken: _ } = self;
+        storage
+    }
+}
+
+impl<S: Storage + Drop> WriteTransaction<S> {
+    /// The storage, to look at.
+    #[total]
+    pub fn storage(&self) -> &S
+        ensures { result.now ≡ self.now.0 }
+    {
+        &self.storage
+    }
+}

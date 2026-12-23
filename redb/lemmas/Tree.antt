@@ -1,0 +1,245 @@
+-- Copyright 2026 The redb-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the pages of a tree hold. `tree pg n i lo hi` is the map that the tree at page `i` holds, if it is a tree with
+-- its keys within `lo` and `hi`. Lemmas: more fuel or more pages after the old ones change nothing; the children of
+-- a branch hold maps that join in order.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌-◌,
+    ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, take, drop, refl
+from native.List use get_elem?, length-append, length-drop, length-take
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_front, at_back
+from Rattle.redb.types use Page, Leaf, Branch
+from Rattle.redb.specs use Bytes, Map, before, same, above, sorted, get, put, del, under, within, range, bounded,
+    change, first, relabel, replace, Entries, Pages, cap, pcase, both, kids, tree, route, child, look, walk, walks, sep
+from Rattle.redb.specs.Lemmas.Order use bool-cases, before-trans, under-trans, sorted-app, bounded-app, above-get,
+    bounded-below, bounded-above, before-not-before, get-app-left,
+    get-app-right
+
+-- Two maps that join, taken apart.
+pub both-some : {R : Type 0} (x y : Option Map) (m : Map) → both x y ≡ Some m →
+  ((a b : Map) → x ≡ Some a → y ≡ Some b → m ≡ a ++ b → R) → R
+both-some None y m h k = absurd (grind (h))
+both-some (Some a) None m h k = absurd (grind (h))
+both-some (Some a) (Some b) m h k = k a b refl refl (grind (h))
+
+pub cond-some : {R : Type 0} (c : Bool) (x : Option Map) (m : Map) → cond c x None ≡ Some m →
+  (c ≡ true → x ≡ Some m → R) → R
+cond-some true x m h k = k refl h
+cond-some false x m h k = absurd (grind (h))
+
+-- A function that gives what another gives, and more.
+abbrev pub covers : (ℕ → Bytes → Option Bytes → Option Map) → (ℕ → Bytes → Option Bytes → Option Map) → Type 0
+covers f g = (c : ℕ) (l : Bytes) (h : Option Bytes) (m : Map) → f c l h ≡ Some m → g c l h ≡ Some m
+
+pub kids-mono : (f g : ℕ → Bytes → Option Bytes → Option Map) → covers f g →
+  (lo : Bytes) (hi : Option Bytes) (es : Entries) (m : Map) → kids f lo hi es ≡ Some m → kids g lo hi es ≡ Some m
+kids-mono f g fg lo hi [] m h = absurd (grind (h))
+kids-mono f g fg lo hi (e ∷ []) m h = fg e.1 lo hi m h
+kids-mono f g fg lo hi (e ∷ d ∷ es) m h =
+  cond-some (before lo d.0 && under hi d.0) (both (f e.1 lo (Some d.0)) (kids f d.0 hi (d ∷ es))) m h
+    (λ c b. both-some (f e.1 lo (Some d.0)) (kids f d.0 hi (d ∷ es)) m b
+      (λ x y hx hy hm. grind (c, hm, fg e.1 lo (Some d.0) x hx, kids-mono f g fg d.0 hi (d ∷ es) y hy)))
+
+pub kids-cong : (f g : ℕ → Bytes → Option Bytes → Option Map) →
+  ((c : ℕ) (l : Bytes) (h : Option Bytes) → f c l h ≡ g c l h) →
+  (lo : Bytes) (hi : Option Bytes) (es : Entries) → kids f lo hi es ≡ kids g lo hi es
+kids-cong f g fg lo hi [] = refl
+kids-cong f g fg lo hi (e ∷ []) = fg e.1 lo hi
+kids-cong f g fg lo hi (e ∷ d ∷ es) = grind (fg e.1 lo (Some d.0), kids-cong f g fg d.0 hi (d ∷ es))
+
+-- What the children hold is sorted and within the bounds, when what each child holds is.
+abbrev pub fair : (ℕ → Bytes → Option Bytes → Option Map) → Type 0
+fair f = (c : ℕ) (l : Bytes) (h : Option Bytes) (m : Map) → f c l h ≡ Some m →
+  (sorted m ≡ true) × (bounded l h m ≡ true)
+
+pub kids-fair : (f : ℕ → Bytes → Option Bytes → Option Map) → fair f →
+  (lo : Bytes) (hi : Option Bytes) (es : Entries) (m : Map) → kids f lo hi es ≡ Some m →
+  (sorted m ≡ true) × (bounded lo hi m ≡ true)
+kids-fair f ff lo hi [] m h = absurd (grind (h))
+kids-fair f ff lo hi (e ∷ []) m h = ff e.1 lo hi m h
+kids-fair f ff lo hi (e ∷ d ∷ es) m h =
+  cond-some (before lo d.0 && under hi d.0) (both (f e.1 lo (Some d.0)) (kids f d.0 hi (d ∷ es))) m h
+    (λ c b. both-some (f e.1 lo (Some d.0)) (kids f d.0 hi (d ∷ es)) m b
+      (λ x y hx hy hm.
+        let fx : (sorted x ≡ true) × (bounded lo (Some d.0) x ≡ true) = ff e.1 lo (Some d.0) x hx in
+        let fy : (sorted y ≡ true) × (bounded d.0 hi y ≡ true) = kids-fair f ff d.0 hi (d ∷ es) y hy in
+        let l1 : before lo d.0 ≡ true = grind (c) in
+        let u1 : under hi d.0 ≡ true = grind (c) in
+        (grind (hm, sorted-app lo d.0 hi x y fx.1 fy.1 fx.0 fy.0),
+         grind (hm, bounded-app lo d.0 hi x y fx.1 fy.1 l1 u1))))
+
+-- The first separator is not used.
+pub kids-relabel : (f : ℕ → Bytes → Option Bytes → Option Map) (s lo : Bytes) (hi : Option Bytes) (es : Entries) →
+  kids f lo hi (relabel s es) ≡ kids f lo hi es
+kids-relabel f s lo hi [] = refl
+kids-relabel f s lo hi (e ∷ []) = refl
+kids-relabel f s lo hi (e ∷ d ∷ es) = refl
+
+-- The page at a place: none, a leaf or a branch.
+pub page-cases : {R : Type 0} (x : Option Page) → (x ≡ None → R) → ((m : Map) → x ≡ Some (Leaf m) → R) →
+  ((es : Entries) → x ≡ Some (Branch es) → R) → R
+page-cases None a b c = a refl
+page-cases (Some (Leaf m)) a b c = b m refl
+page-cases (Some (Branch es)) a b c = c es refl
+
+-- The children of the branch at page `i`, as `tree` sees them with fuel `n`.
+abbrev pub under-i : Pages → ℕ → ℕ → ℕ → Bytes → Option Bytes → Option Map
+under-i pg n i c l h = cond (ltb c i) (tree pg n c l h) None
+
+pub tree-leaf : (pg : Pages) (n i : ℕ) (lo : Bytes) (hi : Option Bytes) (m : Map) → get_elem? pg i ≡ Some (Leaf m) →
+  tree pg (suc n) i lo hi ≡ cond (sorted m && bounded lo hi m) (Some m) None
+tree-leaf pg n i lo hi m e = grind (e)
+
+pub tree-branch : (pg : Pages) (n i : ℕ) (lo : Bytes) (hi : Option Bytes) (es : Entries) →
+  get_elem? pg i ≡ Some (Branch es) → tree pg (suc n) i lo hi ≡ kids (under-i pg n i) lo hi es
+tree-branch pg n i lo hi es e = grind (e)
+
+pub tree-none : (pg : Pages) (n i : ℕ) (lo : Bytes) (hi : Option Bytes) → get_elem? pg i ≡ None →
+  tree pg n i lo hi ≡ None
+tree-none pg zero i lo hi e = refl
+tree-none pg (suc n) i lo hi e = grind (e)
+
+pub tree-fair : (pg : Pages) (n i : ℕ) (lo : Bytes) (hi : Option Bytes) (m : Map) → tree pg n i lo hi ≡ Some m →
+  (sorted m ≡ true) × (bounded lo hi m ≡ true)
+tree-fair pg zero i lo hi m h = absurd (grind (h))
+tree-fair pg (suc n) i lo hi m h = page-cases (get_elem? pg i)
+  (λ e. absurd (grind (h, tree-none pg (suc n) i lo hi e)))
+  (λ lm e. let h2 = tree-leaf pg n i lo hi lm e in
+    cond-some (sorted lm && bounded lo hi lm) (Some lm) m (sym h2 ∙ h)
+      (λ c s. let q : lm ≡ m = grind (s) in (grind (c, q), grind (c, q))))
+  (λ es e. kids-fair (under-i pg n i)
+      (λ c l h3 m3 g. cond-some (ltb c i) (tree pg n c l h3) m3 g (λ _ t. tree-fair pg n c l h3 m3 t))
+      lo hi es m (sym (tree-branch pg n i lo hi es e) ∙ h))
+
+-- One more fuel changes nothing that holds.
+pub tree-mono : (pg : Pages) (n i : ℕ) (lo : Bytes) (hi : Option Bytes) (m : Map) → tree pg n i lo hi ≡ Some m →
+  tree pg (suc n) i lo hi ≡ Some m
+tree-mono pg zero i lo hi m h = absurd (grind (h))
+tree-mono pg (suc n) i lo hi m h = page-cases (get_elem? pg i)
+  (λ e. absurd (grind (h, tree-none pg (suc n) i lo hi e)))
+  (λ lm e. tree-leaf pg (suc n) i lo hi lm e ∙ sym (tree-leaf pg n i lo hi lm e) ∙ h)
+  (λ es e. tree-branch pg (suc n) i lo hi es e ∙
+    kids-mono (under-i pg n i) (under-i pg (suc n) i)
+      (λ c l h3 m3 g. cond-some (ltb c i) (tree pg n c l h3) m3 g
+        (λ lt t. grind (lt, tree-mono pg n c l h3 m3 t)))
+      lo hi es m (sym (tree-branch pg n i lo hi es e) ∙ h))
+
+pub tree-more : (pg : Pages) (n d i : ℕ) (lo : Bytes) (hi : Option Bytes) (m : Map) → tree pg n i lo hi ≡ Some m →
+  tree pg (n + d) i lo hi ≡ Some m
+tree-more pg n zero i lo hi m h = grind (h)
+tree-more pg n (suc d) i lo hi m h =
+  let e : n + suc d ≡ suc (n + d) = omega in
+  ap (λ f. tree pg f i lo hi) e ∙ tree-mono pg (n + d) i lo hi m (tree-more pg n d i lo hi m h)
+
+-- Fuel `i + 1` is enough: children stand before their parent.
+pub tree-enough : (pg : Pages) (n n2 i : ℕ) (lo : Bytes) (hi : Option Bytes) → suc i ≤ n → suc i ≤ n2 →
+  tree pg n i lo hi ≡ tree pg n2 i lo hi
+tree-enough pg zero n2 i lo hi a b = absurd (omega)
+tree-enough pg (suc n) zero i lo hi a b = absurd (omega)
+tree-enough pg (suc n) (suc n2) i lo hi a b = page-cases (get_elem? pg i)
+  (λ e. tree-none pg (suc n) i lo hi e ∙ sym (tree-none pg (suc n2) i lo hi e))
+  (λ lm e. tree-leaf pg n i lo hi lm e ∙ sym (tree-leaf pg n2 i lo hi lm e))
+  (λ es e. tree-branch pg n i lo hi es e ∙
+    kids-cong (under-i pg n i) (under-i pg n2 i)
+      (λ c l h. bool-cases (ltb c i)
+        (λ lt. grind (lt, tree-enough pg n n2 c l h (grind (lt, a)) (grind (lt, b))))
+        (λ ge. grind (ge)))
+      lo hi es ∙ sym (tree-branch pg n2 i lo hi es e))
+
+-- Whatever fuel gave, fuel `i + 1` gives.
+pub tree-canon : (pg : Pages) (n i : ℕ) (lo : Bytes) (hi : Option Bytes) (m : Map) → tree pg n i lo hi ≡ Some m →
+  tree pg (suc i) i lo hi ≡ Some m
+tree-canon pg n i lo hi m h = bool-cases (leb n (suc i))
+  (λ le. let e : n + (suc i - n) ≡ suc i = grind (le) in
+    sym (ap (λ f. tree pg f i lo hi) e) ∙ tree-more pg n (suc i - n) i lo hi m h)
+  (λ gt. bool-cases (leb (suc i) n)
+    (λ ge. sym (tree-enough pg n (suc i) i lo hi (grind (ge)) (grind)) ∙ h)
+    (λ lt. absurd (grind (gt, lt))))
+
+-- Pages added after the old ones change nothing that holds.
+abbrev pub ext : Pages → Pages → Type 0
+ext pg pg2 = (length pg ≤ length pg2) × ((j : ℕ) → j < length pg → get_elem? pg2 j ≡ get_elem? pg j)
+
+pub ext-app : (pg x : Pages) → ext pg (pg ++ x)
+ext-app pg x = (grind (length-append pg x), λ j lt. at_front pg x j lt)
+
+pub ext-trans : (a b c : Pages) → ext a b → ext b c → ext a c
+ext-trans a b c ab bc = (grind (ab.0, bc.0), λ j lt. bc.1 j (grind (lt, ab.0)) ∙ ab.1 j lt)
+
+pub tree-ext : (pg pg2 : Pages) → ext pg pg2 → (n i : ℕ) (lo : Bytes) (hi : Option Bytes) (m : Map) →
+  tree pg n i lo hi ≡ Some m → tree pg2 n i lo hi ≡ Some m
+tree-ext pg pg2 x zero i lo hi m h = absurd (grind (h))
+tree-ext pg pg2 x (suc n) i lo hi m h = page-cases (get_elem? pg i)
+  (λ e. absurd (grind (h, tree-none pg (suc n) i lo hi e)))
+  (λ lm e. let e2 : get_elem? pg2 i ≡ Some (Leaf lm) = x.1 i (at_bound pg i e) ∙ e in
+    tree-leaf pg2 n i lo hi lm e2 ∙ sym (tree-leaf pg n i lo hi lm e) ∙ h)
+  (λ es e. let e2 : get_elem? pg2 i ≡ Some (Branch es) = x.1 i (at_bound pg i e) ∙ e in
+    tree-branch pg2 n i lo hi es e2 ∙
+    kids-mono (under-i pg n i) (under-i pg2 n i)
+      (λ c l h3 m3 g. cond-some (ltb c i) (tree pg n c l h3) m3 g
+        (λ lt t. grind (lt, tree-ext pg pg2 x n c l h3 m3 t)))
+      lo hi es m (sym (tree-branch pg n i lo hi es e) ∙ h))
+
+-- A search follows `route` to the child whose part of the map holds the key, if any does.
+pub kids-look : (f : ℕ → Bytes → Option Bytes → Option Map) → fair f → (k : Bytes) (x : Option Bytes) →
+  (lo : Bytes) (hi : Option Bytes) (es : Entries) (m : Map) → kids f lo hi es ≡ Some m →
+  ((l : Bytes) (h : Option Bytes) (mc : Map) → f (child es (route es k)) l h ≡ Some mc → x ≡ get mc k) →
+  x ≡ get m k
+kids-look f ff k x lo hi [] m h ih = absurd (grind (h))
+kids-look f ff k x lo hi (e ∷ []) m h ih = ih lo hi m h
+kids-look f ff k x lo hi (e ∷ d ∷ es) m h ih =
+  cond-some (before lo d.0 && under hi d.0) (both (f e.1 lo (Some d.0)) (kids f d.0 hi (d ∷ es))) m h
+    (λ c b. both-some (f e.1 lo (Some d.0)) (kids f d.0 hi (d ∷ es)) m b
+      (λ m1 m2 h1 h2 hm.
+        let f1 : (sorted m1 ≡ true) × (bounded lo (Some d.0) m1 ≡ true) = ff e.1 lo (Some d.0) m1 h1 in
+        let f2 : (sorted m2 ≡ true) × (bounded d.0 hi m2 ≡ true) = kids-fair f ff d.0 hi (d ∷ es) m2 h2 in
+        bool-cases (before k d.0)
+          (λ lt. let r : x ≡ get m1 k = ih lo (Some d.0) m1 (grind (lt, h1)) in
+            grind (r, hm, get-app-left m1 m2 k (bounded-above d.0 k hi m2 f2.1 lt)))
+          (λ ge. let r : x ≡ get m2 k =
+                   kids-look f ff k x d.0 hi (d ∷ es) m2 h2 (λ l h3 mc g. ih l h3 mc (grind (ge, g))) in
+            grind (r, hm, get-app-right m1 m2 k (bounded-below lo d.0 k m1 f1.1 ge)))))
+
+pub under-i-fair : (pg : Pages) (n i : ℕ) → fair (under-i pg n i)
+under-i-fair pg n i c l h m g = cond-some (ltb c i) (tree pg n c l h) m g (λ _ t. tree-fair pg n c l h m t)
+
+pub look-tree : (pg : Pages) (n i : ℕ) (lo : Bytes) (hi : Option Bytes) (m : Map) (k : Bytes) →
+  tree pg n i lo hi ≡ Some m → look pg n i k ≡ get m k
+look-tree pg zero i lo hi m k h = absurd (grind (h))
+look-tree pg (suc n) i lo hi m k h = page-cases (get_elem? pg i)
+  (λ e. absurd (grind (h, tree-none pg (suc n) i lo hi e)))
+  (λ lm e. let h2 = tree-leaf pg n i lo hi lm e in
+    cond-some (sorted lm && bounded lo hi lm) (Some lm) m (sym h2 ∙ h) (λ c s. grind (e, s)))
+  (λ es e. let x : look pg (suc n) i k ≡ look pg n (child es (route es k)) k = grind (e) in
+    x ∙ kids-look (under-i pg n i) (under-i-fair pg n i) k (look pg n (child es (route es k)) k) lo hi es m
+      (sym (tree-branch pg n i lo hi es e) ∙ h)
+      (λ l h3 mc g. cond-some (ltb (child es (route es k)) i) (tree pg n (child es (route es k)) l h3) mc g
+        (λ _ t. look-tree pg n (child es (route es k)) l h3 mc k t)))
+
+-- A walk gives the pairs in order.
+pub kids-walk : (f : ℕ → Bytes → Option Bytes → Option Map) (w : ℕ → Map) →
+  ((c : ℕ) (l : Bytes) (h : Option Bytes) (mc : Map) → f c l h ≡ Some mc → w c ≡ mc) →
+  (lo : Bytes) (hi : Option Bytes) (es : Entries) (m : Map) → kids f lo hi es ≡ Some m → walks w es ≡ m
+kids-walk f w fw lo hi [] m h = absurd (grind (h))
+kids-walk f w fw lo hi (e ∷ []) m h = grind (fw e.1 lo hi m h, append-nil (w e.1))
+kids-walk f w fw lo hi (e ∷ d ∷ es) m h =
+  cond-some (before lo d.0 && under hi d.0) (both (f e.1 lo (Some d.0)) (kids f d.0 hi (d ∷ es))) m h
+    (λ c b. both-some (f e.1 lo (Some d.0)) (kids f d.0 hi (d ∷ es)) m b
+      (λ m1 m2 h1 h2 hm. grind (hm, fw e.1 lo (Some d.0) m1 h1, kids-walk f w fw d.0 hi (d ∷ es) m2 h2)))
+
+pub walk-tree : (pg : Pages) (n i : ℕ) (lo : Bytes) (hi : Option Bytes) (m : Map) →
+  tree pg n i lo hi ≡ Some m → walk pg n i ≡ m
+walk-tree pg zero i lo hi m h = absurd (grind (h))
+walk-tree pg (suc n) i lo hi m h = page-cases (get_elem? pg i)
+  (λ e. absurd (grind (h, tree-none pg (suc n) i lo hi e)))
+  (λ lm e. let h2 = tree-leaf pg n i lo hi lm e in
+    cond-some (sorted lm && bounded lo hi lm) (Some lm) m (sym h2 ∙ h) (λ c s. grind (e, s)))
+  (λ es e. let x : walk pg (suc n) i ≡ walks (λ c. walk pg n c) es = grind (e) in
+    x ∙ kids-walk (under-i pg n i) (λ c. walk pg n c)
+      (λ c l h3 mc g. cond-some (ltb c i) (tree pg n c l h3) mc g (λ _ t. walk-tree pg n c l h3 mc t))
+      lo hi es m (sym (tree-branch pg n i lo hi es e) ∙ h))

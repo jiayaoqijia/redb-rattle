@@ -1,0 +1,527 @@
+-- Copyright 2026 The redb-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A commit and a crash. A commit writes the new pages after the end of the old ones, syncs, writes the slot not in
+-- use, and syncs. Whatever of that reached the file when it stopped, `opened` gives the old state or the new one.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use bit_xor
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌-◌,
+    ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, take, drop, refl, ◌/◌, ◌%◌, ◌*◌, ◌^◌, inl, inr, ◌⊎◌, min
+from native.List use get_elem?, get_elem?-eq-none, length-append, length-drop, length-take, take-append-drop, take-append_of_le,
+    drop-append_of_le, drop_of_length-le, take-take, drop-drop, drop-take, take-append, drop-append, take_of_length-le
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌, subst
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.redb.types use Page, Leaf, Branch
+from Rattle.redb.types use Event, Write, Sync
+from Rattle.redb.specs use Ws, runw, go, land, fitsw, image, commit_evs, SlotLands
+from Rattle.redb.specs use Bytes, Map, Entries, Pages, ocase, le, u64, rd, encb, rdb, encpages, dpage, dpages, most,
+    fitall, fnv, cks, encslot, dslot, magic, slot_off, slot_at, start, pick, State, opened, held, put_at, other,
+    new_pages, new_slot, content, tree, same, mapof
+from Rattle.redb.specs.Lemmas.Store use content-some
+from Rattle.redb.specs.Lemmas.Order use bool-cases
+from Rattle.redb.specs.Lemmas.Codec use ocase-some, Prefix, dpages-prefix, dpages-enc, dpages-join, rd-u64,
+    take-app-exact, drop-app-exact
+from Rattle.redb.specs.Lemmas.Tree use tree-none
+
+-- Lists cut and joined.
+
+pub put-front : (H T t : Bytes) (off : ℕ) → off + length t ≤ length H → put_at (H ++ T) off t ≡ put_at H off t ++ T
+put-front H T t off le =
+  let a : take off (H ++ T) ≡ take off H = take-append_of_le off H T (grind (le)) in
+  let b : drop (off + length t) (H ++ T) ≡ drop (off + length t) H ++ T = drop-append_of_le (off + length t) H T le in
+  ap (λ q. (q ++ t) ++ drop (off + length t) (H ++ T)) a ∙ ap (λ q. (take off H ++ t) ++ q) b ∙
+  sym (append_assoc (take off H ++ t) (drop (off + length t) H) T)
+
+pub length-put : (H t : Bytes) (off : ℕ) → off + length t ≤ length H → length (put_at H off t) ≡ length H
+length-put H t off le = grind (le, length-append (take off H ++ t) (drop (off + length t) H),
+  length-append (take off H) t, length-take off H, length-drop (off + length t) H)
+
+pub take-put-before : (l t : Bytes) (k off : ℕ) → k ≤ off → off ≤ length l → take k (put_at l off t) ≡ take k l
+take-put-before l t k off a b =
+  let lt : length (take off l) ≡ off = grind (b, length-take off l) in
+  take-append_of_le k (take off l ++ t) (drop (off + length t) l) (grind (lt, a, length-append (take off l) t)) ∙
+  take-append_of_le k (take off l) t (grind (lt, a)) ∙ take-take k off l ∙ grind (a)
+
+pub drop-put-at : (l t : Bytes) (off : ℕ) → off ≤ length l → drop off (put_at l off t) ≡ t ++ drop (off + length t) l
+drop-put-at l t off a =
+  let lt : length (take off l) ≡ off = grind (a, length-take off l) in
+  drop-append_of_le off (take off l ++ t) (drop (off + length t) l) (grind (lt, length-append (take off l) t)) ∙
+  ap (λ q. q ++ drop (off + length t) l) (drop-append_of_le off (take off l) t (grind (lt)) ∙
+    ap (λ q. q ++ t) (drop_of_length-le (take off l) {i = off} (grind (lt))))
+
+pub slot-put-same : (H t : Bytes) (j : ℕ) → length t ≡ 32 → slot_off j + 32 ≤ length H →
+  slot_at (put_at H (slot_off j) t) j ≡ t
+slot-put-same H t j lt le =
+  ap (λ q. take 32 q) (drop-put-at H t (slot_off j) (grind (le))) ∙
+  ap (λ n. take n (t ++ drop (slot_off j + length t) H)) (sym lt) ∙ take-app-exact t (drop (slot_off j + length t) H)
+
+-- Slot 0 after a write of slot 1, and slot 1 after a write of slot 0.
+pub slot-put-0 : (H t : Bytes) → length t ≡ 32 → 72 ≤ length H → slot_at (put_at H (slot_off 1) t) 0 ≡ slot_at H 0
+slot-put-0 H t lt le =
+  let s : (l : Bytes) → slot_at l 0 ≡ drop 8 (take 40 l) = λ l. grind (drop-take 8 40 l) in
+  s (put_at H (slot_off 1) t) ∙ ap (λ q. drop 8 q) (take-put-before H t 40 40 (grind) (grind (le))) ∙ sym (s H)
+
+pub slot-put-1 : (H t : Bytes) → length t ≡ 32 → 72 ≤ length H → slot_at (put_at H (slot_off 0) t) 1 ≡ slot_at H 1
+slot-put-1 H t lt le =
+  let d1 : drop 40 (put_at H 8 t) ≡ drop 32 (drop 8 (put_at H 8 t)) = sym (drop-drop 32 8 (put_at H 8 t)) ∙ grind in
+  let d2 : drop 8 (put_at H 8 t) ≡ t ++ drop (8 + length t) H = drop-put-at H t 8 (grind (le)) in
+  let d3 : drop 32 (t ++ drop (8 + length t) H) ≡ drop 40 H =
+    ap (λ n. drop n (t ++ drop (8 + length t) H)) (sym lt) ∙ drop-app-exact t (drop (8 + length t) H) ∙ grind (lt) in
+  ap (λ q. take 32 q) (d1 ∙ ap (λ q. drop 32 q) d2 ∙ d3)
+
+-- A file is its 72 bytes of header and the rest; `opened` reads the header only through these.
+pub hdr-split : (H B : Bytes) → length H ≡ 72 →
+  (take 8 (H ++ B) ≡ take 8 H) × (slot_at (H ++ B) 0 ≡ slot_at H 0) × (slot_at (H ++ B) 1 ≡ slot_at H 1) ×
+  (drop start (H ++ B) ≡ B)
+hdr-split H B lh =
+  (take-append_of_le 8 H B (grind (lh)),
+   ap (λ q. take 32 q) (drop-append_of_le 8 H B (grind (lh))) ∙
+     take-append_of_le 32 (drop 8 H) B (grind (lh, length-drop 8 H)),
+   ap (λ q. take 32 q) (drop-append_of_le 40 H B (grind (lh))) ∙
+     take-append_of_le 32 (drop 40 H) B (grind (lh, length-drop 40 H)),
+   drop-append_of_le 72 H B (grind (lh)) ∙ ap (λ q. q ++ B) (drop_of_length-le H {i = 72} (grind (lh))))
+
+-- A slot reads back, with its checksum.
+
+pub fnv-bound : (h : ℕ) (bs : Bytes) → h < 2 ^ 64 → fnv h bs < 2 ^ 64
+fnv-bound h [] lt = lt
+fnv-bound h (b ∷ bs) lt = fnv-bound (bit_xor h b * 1099511628211 % 2 ^ 64) bs (grind)
+
+pub cks-bound : (t r c : ℕ) → cks t r c ≤ most
+cks-bound t r c = grind (fnv-bound 14695981039346656037 (u64 t ++ u64 r ++ u64 c) (grind))
+
+pub dslot-enc : (t r c : ℕ) → t ≤ most → r ≤ most → c ≤ most → dslot (encslot t r c) ≡ Some (t, r, c)
+dslot-enc t r c a b e =
+  let k = cks t r c in
+  let A = u64 t in let B = u64 r in let C = u64 c in let K = u64 k in
+  let e0 : encslot t r c ≡ A ++ (B ++ (C ++ (K ++ []))) =
+    grind (append_assoc (A ++ B) C K, append_assoc A B (C ++ K), append-nil K) in
+  let q1 : rd 8 (A ++ (B ++ (C ++ (K ++ [])))) ≡ Some (t, B ++ (C ++ (K ++ []))) = rd-u64 t (B ++ (C ++ (K ++ []))) a in
+  let q2 : rd 8 (B ++ (C ++ (K ++ []))) ≡ Some (r, C ++ (K ++ [])) = rd-u64 r (C ++ (K ++ [])) b in
+  let q3 : rd 8 (C ++ (K ++ [])) ≡ Some (c, K ++ []) = rd-u64 c (K ++ []) e in
+  let q4 : rd 8 (K ++ []) ≡ Some (k, []) = rd-u64 k [] (cks-bound t r c) in
+  ap (λ w. dslot w) e0 ∙
+  ap (λ o. ocase o None (λ x1. ocase (rd 8 x1.1) None (λ x2. ocase (rd 8 x2.1) None (λ x3.
+    ocase (rd 8 x3.1) None (λ x4. cond (eqb x4.0 (cks x1.0 x2.0 x3.0)) (Some (x1.0, x2.0, x3.0)) None))))) q1 ∙
+  ap (λ o. ocase o None (λ x2. ocase (rd 8 x2.1) None (λ x3.
+    ocase (rd 8 x3.1) None (λ x4. cond (eqb x4.0 (cks t x2.0 x3.0)) (Some (t, x2.0, x3.0)) None)))) q2 ∙
+  ap (λ o. ocase o None (λ x3. ocase (rd 8 x3.1) None (λ x4. cond (eqb x4.0 (cks t r x3.0)) (Some (t, r, x3.0)) None))) q3 ∙
+  ap (λ o. ocase o None (λ x4. cond (eqb x4.0 (cks t r c)) (Some (t, r, c)) None)) q4 ∙ grind
+
+-- The slot that `pick` takes, and what it takes when the other slot changes.
+
+pub pick-cur : (a b : Option (ℕ × ℕ × ℕ)) (s : ℕ × ℕ × ℕ × ℕ) → pick a b ≡ Some s →
+  ((s.0 ≡ 0) × (a ≡ Some (s.1, s.2, s.3))) ⊎ ((s.0 ≡ 1) × (b ≡ Some (s.1, s.2, s.3)))
+pick-cur None None s h = absurd (grind (h))
+pick-cur (Some a) None s h = inl (grind (h), grind (h))
+pick-cur None (Some b) s h = inr (grind (h), grind (h))
+pick-cur (Some a) (Some b) s h = bool-cases (leb b.0 a.0)
+  (λ c. inl (grind (c, h), grind (c, h)))
+  (λ c. inr (grind (c, h), grind (c, h)))
+
+pub pick-alone : (a b : Option (ℕ × ℕ × ℕ)) (s : ℕ × ℕ × ℕ × ℕ) → pick a b ≡ Some s →
+  ((s.0 ≡ 0) → pick a None ≡ Some s) × ((s.0 ≡ 1) → pick None b ≡ Some s)
+pick-alone a b s h = elim (pick-cur a b s h) [
+    inl p ↦ (λ z. grind (p.1), λ o. absurd (grind (p.0, o)))
+  | inr p ↦ (λ z. absurd (grind (p.0, z)), λ o. grind (p.1))
+  ]
+
+pub pick-new : (a b : Option (ℕ × ℕ × ℕ)) (s : ℕ × ℕ × ℕ × ℕ) (r c : ℕ) → pick a b ≡ Some s →
+  ((s.0 ≡ 0) → pick a (Some (suc s.1, r, c)) ≡ Some (1, suc s.1, r, c)) ×
+  ((s.0 ≡ 1) → pick (Some (suc s.1, r, c)) b ≡ Some (0, suc s.1, r, c))
+pick-new a b s r c h = elim (pick-cur a b s h) [
+    inl p ↦ (λ z. grind (p.1), λ o. absurd (grind (p.0, o)))
+  | inr p ↦ (λ z. absurd (grind (p.0, z)), λ o. grind (p.1))
+  ]
+
+pub cond-some' : {A R : Type 0} (c : Bool) (x : Option A) (v : A) → cond c x None ≡ Some v →
+  (c ≡ true → x ≡ Some v → R) → R
+cond-some' true x v h k = k refl h
+cond-some' false x v h k = absurd (grind (h))
+
+-- What `opened` needs, and gives.
+abbrev pub Opens : Bytes → ℕ × ℕ × ℕ × ℕ → Pages × Bytes → Map → Type 0
+Opens f s x m = (same (take 8 f) magic ≡ true) × (pick (dslot (slot_at f 0)) (dslot (slot_at f 1)) ≡ Some s) ×
+  (dpages s.3 (drop start f) ≡ Some x) × (ltb s.2 s.3 ≡ true) × (content x.0 s.2 ≡ Some m)
+
+pub opened-some : (f : Bytes) (d : State) → opened f ≡ Some d →
+  (s : ℕ × ℕ × ℕ × ℕ) × (x : Pages × Bytes) × (m : Map) × Opens f s x m ×
+  (d ≡ (s.0, s.1, s.2, x.0, length f - length x.1))
+opened-some f d h =
+  cond-some' (same (take 8 f) magic) _ d h (λ c1 h1.
+  ocase-some (pick (dslot (slot_at f 0)) (dslot (slot_at f 1))) _ d h1 (λ s e1 h2.
+  ocase-some (dpages s.3 (drop start f)) _ d h2 (λ x e2 h3.
+  cond-some' (ltb s.2 s.3) _ d h3 (λ c2 h4.
+  ocase-some (content x.0 s.2) _ d h4 (λ m e3 h5.
+    (s, x, m, (c1, e1, e2, c2, e3), grind (h5)))))))
+
+pub opened-mk : (f : Bytes) (s : ℕ × ℕ × ℕ × ℕ) (x : Pages × Bytes) (m : Map) → Opens f s x m →
+  opened f ≡ Some (s.0, s.1, s.2, x.0, length f - length x.1)
+opened-mk f s x m o =
+  ap (λ b. cond b (ocase (pick (dslot (slot_at f 0)) (dslot (slot_at f 1))) None (λ s2.
+    ocase (dpages s2.3 (drop start f)) None (λ x2. cond (ltb s2.2 s2.3)
+      (ocase (content x2.0 s2.2) None (λ m2. Some (s2.0, s2.1, s2.2, x2.0, length f - length x2.1))) None))) None) o.0 ∙
+  ap (λ q. ocase q None (λ s2.
+    ocase (dpages s2.3 (drop start f)) None (λ x2. cond (ltb s2.2 s2.3)
+      (ocase (content x2.0 s2.2) None (λ m2. Some (s2.0, s2.1, s2.2, x2.0, length f - length x2.1))) None))) o.1 ∙
+  ap (λ q. ocase q None (λ x2. cond (ltb s.2 s.3)
+      (ocase (content x2.0 s.2) None (λ m2. Some (s.0, s.1, s.2, x2.0, length f - length x2.1))) None)) o.2 ∙
+  ap (λ b. cond b (ocase (content x.0 s.2) None (λ m2. Some (s.0, s.1, s.2, x.0, length f - length x.1))) None) o.3 ∙
+  ap (λ q. ocase q None (λ m2. Some (s.0, s.1, s.2, x.0, length f - length x.1))) o.4
+
+pub dpages-nil : (n : ℕ) → 1 ≤ n → dpages n [] ≡ None
+dpages-nil zero le = absurd (grind (le))
+dpages-nil (suc n) le = refl
+
+pub dpages-length : (n : ℕ) (bs : Bytes) (v : Pages) (r : Bytes) → dpages n bs ≡ Some (v, r) → length v ≡ n
+dpages-length zero bs v r h = grind (h)
+dpages-length (suc n) bs v r h =
+  ocase-some (dpage bs) (λ x. ocase (dpages n x.1) None (λ y. Some (x.0 ∷ y.0, y.1))) (v, r) h (λ p ep gp.
+  ocase-some (dpages n p.1) (λ y. Some (p.0 ∷ y.0, y.1)) (v, r) gp (λ q eq gq.
+    grind (gq, dpages-length n p.1 q.0 q.1 (grind (eq)))))
+
+pub content-bound : (pg : Pages) (r : ℕ) (m : Map) → content pg r ≡ Some m → r < length pg
+content-bound pg r m h = bool-cases (ltb r (length pg)) (λ c. grind (c))
+  (λ c. absurd (grind (h, tree-none pg (suc r) r [] None (get_elem?-eq-none pg {n = r} (grind (c))))))
+
+-- A file of a header and a body, opened.
+pub opened-hb : (H B : Bytes) (s : ℕ × ℕ × ℕ × ℕ) (x : Pages × Bytes) (m : Map) → length H ≡ 72 →
+  same (take 8 H) magic ≡ true → pick (dslot (slot_at H 0)) (dslot (slot_at H 1)) ≡ Some s →
+  dpages s.3 B ≡ Some x → ltb s.2 s.3 ≡ true → content x.0 s.2 ≡ Some m →
+  opened (H ++ B) ≡ Some (s.0, s.1, s.2, x.0, length (H ++ B) - length x.1)
+opened-hb H B s x m lh c1 p d c2 c3 =
+  let hs = hdr-split H B lh in
+  opened-mk (H ++ B) s x m
+    (ap (λ q. same q magic) hs.0 ∙ c1,
+     ap (λ q. pick (dslot q) (dslot (slot_at (H ++ B) 1))) hs.1 ∙ ap (λ q. pick (dslot (slot_at H 0)) (dslot q)) hs.2 ∙ p,
+     ap (λ q. dpages s.3 q) hs.3 ∙ d, c2, c3)
+
+-- An opened file, cut at the end of its pages.
+abbrev pub Split : Bytes → State → Type 0
+Split f0 d = (s : ℕ × ℕ × ℕ × ℕ) × (x : Pages × Bytes) × (m : Map) × (X : Bytes) × Opens f0 s x m ×
+  (d ≡ (s.0, s.1, s.2, x.0, 72 + length X)) × (length (take 72 f0) ≡ 72) × (take d.4 f0 ≡ take 72 f0 ++ X) ×
+  ((r2 : Bytes) → dpages s.3 (X ++ r2) ≡ Some (x.0, r2)) × (f0 ≡ take 72 f0 ++ (X ++ x.1))
+
+pub opened-split : (f0 : Bytes) (d : State) → opened f0 ≡ Some d → Split f0 d
+opened-split f0 d h =
+  let o = opened-some f0 d h in
+  let s = o.0 in let x = o.1 in let m = o.2 in let op = o.3 in
+  let pf = dpages-prefix s.3 (drop start f0) x.0 x.1 op.2 in
+  let X = pf.0 in
+  let ge : 72 ≤ length f0 = bool-cases (leb 72 (length f0)) (λ c. grind (c))
+    (λ c. let z : drop start f0 ≡ [] = drop_of_length-le f0 {i = 72} (grind (c)) in
+      absurd (grind (op.2, z, dpages-nil s.3 (grind (op.3))))) in
+  let lh : length (take 72 f0) ≡ 72 = grind (length-take 72 f0, ge) in
+  let f0s : f0 ≡ take 72 f0 ++ (X ++ x.1) = sym (take-append-drop 72 f0) ∙ ap (λ q. take 72 f0 ++ q) pf.1 in
+  let lf : length f0 ≡ 72 + length X + length x.1 =
+    ap length f0s ∙ grind (length-append (take 72 f0) (X ++ x.1), length-append X x.1, lh) in
+  let dd : d ≡ (s.0, s.1, s.2, x.0, 72 + length X) = o.4 ∙ grind (lf) in
+  let d4 : d.4 ≡ 72 + length X = ap (λ q. q.4) dd in
+  let tk : take d.4 f0 ≡ take 72 f0 ++ X =
+    ap (λ n. take n f0) d4 ∙ ap (λ q. take (72 + length X) q) f0s ∙
+    take-append (72 + length X) (take 72 f0) (X ++ x.1) ∙
+    grind (take_of_length-le (take 72 f0) {i = 72 + length X} (grind (lh)), take-app-exact X x.1, lh) in
+  (s, x, m, X, op, dd, lh, tk, pf.2, f0s)
+
+-- Theorem: a crash before the slot is written. The new pages go after the end of the old ones, so whatever of them
+-- reached the file, and whatever else lies past that end, the file holds the old state.
+pub crash-pages : (f0 : Bytes) (d : State) → opened f0 ≡ Some d → (g : Bytes) → opened (take d.4 f0 ++ g) ≡ Some d
+crash-pages f0 d h g =
+  let sp = opened-split f0 d h in
+  let s = sp.0 in let x = sp.1 in let m = sp.2 in let X = sp.3 in let op = sp.4 in
+  let H = take 72 f0 in
+  let h0 = hdr-split H (X ++ x.1) sp.6 in
+  let eF : take d.4 f0 ++ g ≡ H ++ (X ++ g) = ap (λ q. q ++ g) sp.7 ∙ append_assoc H X g in
+  let mag : same (take 8 H) magic ≡ true = sym (ap (λ q. same q magic) (ap (λ q. take 8 q) sp.9 ∙ h0.0)) ∙ op.0 in
+  let pk : pick (dslot (slot_at H 0)) (dslot (slot_at H 1)) ≡ Some s =
+    sym (ap (λ q. pick (dslot q) (dslot (slot_at f0 1))) (ap (λ q. slot_at q 0) sp.9 ∙ h0.1) ∙
+         ap (λ q. pick (dslot (slot_at H 0)) (dslot q)) (ap (λ q. slot_at q 1) sp.9 ∙ h0.2)) ∙ op.1 in
+  let r = opened-hb H (X ++ g) s (x.0, g) m sp.6 mag pk (sp.8 g) op.3 op.4 in
+  let len : length (H ++ (X ++ g)) - length g ≡ 72 + length X =
+    grind (length-append H (X ++ g), length-append X g, sp.6) in
+  ap (λ q. opened q) eF ∙ r ∙ ap (λ n. Some (s.0, s.1, s.2, x.0, n)) len ∙ sym (ap (λ q. Some q) sp.5)
+
+-- The file after a commit's pages are synced and its slot write lands as `t`: whole, not at all, or torn.
+abbrev pub crashed : Bytes → State → Pages → Bytes → Bytes → Bytes
+crashed f0 d pg g t = put_at ((take d.4 f0 ++ new_pages d pg) ++ g) (slot_off (other d.0)) t
+
+-- What a commit needs: the old pages first, the new ones fit, a tree at the root, and numbers that fit.
+abbrev pub Commits : State → Pages → ℕ → Map → Type 0
+Commits d pg r m2 = (take (length d.3) pg ≡ d.3) × (fitall (drop (length d.3) pg) ≡ true) × (content pg r ≡ Some m2) ×
+  (suc d.1 ≤ most) × (r ≤ most) × (length pg ≤ most)
+
+-- The state that a commit leaves.
+abbrev pub committed : State → Pages → ℕ → State
+committed d pg r = (other d.0, suc d.1, r, pg, d.4 + length (new_pages d pg))
+
+-- How a slot write can land: torn and caught by its checksum, not at all, or whole.
+abbrev pub Lands : Bytes → State → Pages → ℕ → Bytes → Type 0
+Lands f0 d pg r t = SlotLands f0 (other d.0) (new_slot d pg r) t
+
+-- The pages of the new state read back after the old ones.
+pub new-pages-read : (d : State) (pg : Pages) (X N g : Bytes) (x0 : Pages) (s3 : ℕ) →
+  ((r2 : Bytes) → dpages s3 (X ++ r2) ≡ Some (x0, r2)) → x0 ≡ d.3 → length d.3 ≡ s3 →
+  take (length d.3) pg ≡ d.3 → fitall (drop (length d.3) pg) ≡ true → N ≡ new_pages d pg →
+  dpages (length pg) ((X ++ N) ++ g) ≡ Some (pg, g)
+new-pages-read d pg X N g x0 s3 pre ex ls tk fa en =
+  let nw = drop (length d.3) pg in
+  let a : dpages s3 (X ++ (N ++ g)) ≡ Some (x0, N ++ g) = pre (N ++ g) in
+  let b : dpages (length nw) (N ++ g) ≡ Some (nw, g) = ap (λ q. dpages (length nw) (q ++ g)) en ∙ dpages-enc nw g fa in
+  let j : dpages (s3 + length nw) (X ++ (N ++ g)) ≡ Some (x0 ++ nw, g) = dpages-join s3 (length nw) _ _ g x0 nw a b in
+  let lp : s3 + length nw ≡ length pg =
+    grind (ls, length-drop (length d.3) pg, length-take (length d.3) pg, tk) in
+  let ep : x0 ++ nw ≡ pg = ap (λ q. q ++ nw) (ex ∙ sym tk) ∙ take-append-drop (length d.3) pg in
+  ap (λ q. dpages (length pg) q) (append_assoc X N g) ∙ ap (λ n. dpages n (X ++ (N ++ g))) (sym lp) ∙ j ∙
+  ap (λ q. Some (q, g)) ep
+
+-- Theorem: a crash after the new pages are synced, while the slot is written. The slot write lands whole, not at
+-- all, or torn and then caught by its checksum; the file holds the old state, or the committed one.
+pub crash-slot : (f0 : Bytes) (d : State) (pg : Pages) (r : ℕ) (m2 : Map) (g t : Bytes) → opened f0 ≡ Some d →
+  Commits d pg r m2 → length t ≡ 32 → Lands f0 d pg r t →
+  (t ≡ new_slot d pg r → opened (crashed f0 d pg g t) ≡ Some (committed d pg r)) ×
+  ((opened (crashed f0 d pg g t) ≡ Some d) ⊎ (opened (crashed f0 d pg g t) ≡ Some (committed d pg r)))
+crash-slot f0 d pg r m2 g t h cm lt ld =
+  let sp = opened-split f0 d h in
+  let s = sp.0 in let x = sp.1 in let m = sp.2 in let X = sp.3 in let op = sp.4 in
+  let H = take 72 f0 in
+  let N = new_pages d pg in
+  let B = (X ++ N) ++ g in
+  let h0 = hdr-split H (X ++ x.1) sp.6 in
+  let s0 : slot_at f0 0 ≡ slot_at H 0 = ap (λ q. slot_at q 0) sp.9 ∙ h0.1 in
+  let s1 : slot_at f0 1 ≡ slot_at H 1 = ap (λ q. slot_at q 1) sp.9 ∙ h0.2 in
+  let mg0 : same (take 8 H) magic ≡ true = sym (ap (λ q. same q magic) (ap (λ q. take 8 q) sp.9 ∙ h0.0)) ∙ op.0 in
+  let d0 : d.0 ≡ s.0 = ap (λ q. q.0) sp.5 in
+  let d1 : d.1 ≡ s.1 = ap (λ q. q.1) sp.5 in
+  let d3 : d.3 ≡ x.0 = ap (λ q. q.3) sp.5 in
+  let d4 : d.4 ≡ 72 + length X = ap (λ q. q.4) sp.5 in
+  let ls : length d.3 ≡ s.3 = ap length d3 ∙ dpages-length s.3 (drop start f0) x.0 x.1 op.2 in
+  let e1 : (take d.4 f0 ++ N) ++ g ≡ H ++ B =
+    ap (λ q. (q ++ N) ++ g) sp.7 ∙ ap (λ q. q ++ g) (append_assoc H X N) ∙ append_assoc H (X ++ N) g in
+  let pold : dpages s.3 B ≡ Some (x.0, N ++ g) = ap (λ q. dpages s.3 q) (append_assoc X N g) ∙ sp.8 (N ++ g) in
+  let pnew : dpages (length pg) B ≡ Some (pg, g) =
+    new-pages-read d pg X N g x.0 s.3 sp.8 (sym d3) ls cm.0 cm.1 refl in
+  let lB : (H2 : Bytes) → length H2 ≡ 72 → length (H2 ++ B) ≡ 72 + length X + length N + length g =
+    λ H2 l2. grind (length-append H2 B, length-append (X ++ N) g, length-append X N, l2) in
+  let fin-old : (H2 : Bytes) → length H2 ≡ 72 → same (take 8 H2) magic ≡ true →
+      pick (dslot (slot_at H2 0)) (dslot (slot_at H2 1)) ≡ Some s → opened (H2 ++ B) ≡ Some d =
+    λ H2 l2 mg pk.
+      opened-hb H2 B s (x.0, N ++ g) m l2 mg pk pold op.3 op.4 ∙
+      ap (λ n. Some (s.0, s.1, s.2, x.0, n)) (grind (lB H2 l2, length-append N g)) ∙ sym (ap (λ q. Some q) sp.5) in
+  let sn : dslot (new_slot d pg r) ≡ Some (suc s.1, r, length pg) =
+    ap (λ n. dslot (encslot (suc n) r (length pg))) d1 ∙ dslot-enc (suc s.1) r (length pg) (grind (cm.3, d1)) cm.4 cm.5 in
+  let fin-new : (H2 : Bytes) → length H2 ≡ 72 → same (take 8 H2) magic ≡ true →
+      pick (dslot (slot_at H2 0)) (dslot (slot_at H2 1)) ≡ Some (other d.0, suc s.1, r, length pg) →
+      opened (H2 ++ B) ≡ Some (committed d pg r) =
+    λ H2 l2 mg pk.
+      opened-hb H2 B (other d.0, suc s.1, r, length pg) (pg, g) m2 l2 mg pk pnew
+        (grind (content-bound pg r m2 cm.2)) cm.2 ∙
+      ap (λ n. Some (other d.0, suc s.1, r, pg, n)) (grind (lB H2 l2, d4)) ∙ ap (λ n. Some (other d.0, suc n, r, pg, d.4 + length N)) (sym d1) in
+  elim (pick-cur (dslot (slot_at f0 0)) (dslot (slot_at f0 1)) s op.1) [
+    inl p ↦
+      let o1 : other d.0 ≡ 1 = grind (d0, p.0) in
+      let H2 = put_at H 40 t in
+      let l2 : length H2 ≡ 72 = length-put H t 40 (grind (lt, sp.6)) ∙ sp.6 in
+      let eC : crashed f0 d pg g t ≡ H2 ++ B =
+        ap (λ q. put_at q (slot_off (other d.0)) t) e1 ∙ ap (λ j. put_at (H ++ B) (slot_off j) t) o1 ∙
+        put-front H B t 40 (grind (lt, sp.6)) in
+      let mg : same (take 8 H2) magic ≡ true = ap (λ q. same q magic) (take-put-before H t 8 40 (grind) (grind (sp.6))) ∙ mg0 in
+      let a0 : slot_at H2 0 ≡ slot_at f0 0 = slot-put-0 H t lt (grind (sp.6)) ∙ sym s0 in
+      let a1 : slot_at H2 1 ≡ t = slot-put-same H t 1 lt (grind (sp.6)) in
+      let pk : (q : Option (ℕ × ℕ × ℕ)) → dslot t ≡ q →
+          pick (dslot (slot_at H2 0)) (dslot (slot_at H2 1)) ≡ pick (dslot (slot_at f0 0)) q =
+        λ q e. ap (λ w. pick (dslot w) (dslot (slot_at H2 1))) a0 ∙ ap (λ w. pick (dslot (slot_at f0 0)) (dslot w)) a1 ∙
+          ap (λ w. pick (dslot (slot_at f0 0)) w) e in
+      let nc : t ≡ new_slot d pg r → opened (crashed f0 d pg g t) ≡ Some (committed d pg r) =
+        λ tw. ap (λ q. opened q) eC ∙
+          fin-new H2 l2 mg (pk (Some (suc s.1, r, length pg)) (ap dslot tw ∙ sn) ∙
+            (pick-new (dslot (slot_at f0 0)) (dslot (slot_at f0 1)) s r (length pg) op.1).0 p.0 ∙
+            ap (λ j. Some (j, suc s.1, r, length pg)) (sym o1)) in
+      (nc, elim ld [
+        inl tn ↦ inl (ap (λ q. opened q) eC ∙
+          fin-old H2 l2 mg (pk None tn ∙ (pick-alone (dslot (slot_at f0 0)) (dslot (slot_at f0 1)) s op.1).0 p.0))
+      | inr w ↦ elim w [
+          inl to ↦ inl (ap (λ q. opened q) eC ∙
+            fin-old H2 l2 mg (pk (dslot (slot_at f0 1)) (ap dslot (to ∙ ap (λ j. slot_at f0 j) o1)) ∙ op.1))
+        | inr tw ↦ inr (nc tw)
+        ]
+      ])
+  | inr p ↦
+      let o0 : other d.0 ≡ 0 = grind (d0, p.0) in
+      let H2 = put_at H 8 t in
+      let l2 : length H2 ≡ 72 = length-put H t 8 (grind (lt, sp.6)) ∙ sp.6 in
+      let eC : crashed f0 d pg g t ≡ H2 ++ B =
+        ap (λ q. put_at q (slot_off (other d.0)) t) e1 ∙ ap (λ j. put_at (H ++ B) (slot_off j) t) o0 ∙
+        put-front H B t 8 (grind (lt, sp.6)) in
+      let mg : same (take 8 H2) magic ≡ true = ap (λ q. same q magic) (take-put-before H t 8 8 (grind) (grind (sp.6))) ∙ mg0 in
+      let a1 : slot_at H2 1 ≡ slot_at f0 1 = slot-put-1 H t lt (grind (sp.6)) ∙ sym s1 in
+      let a0 : slot_at H2 0 ≡ t = slot-put-same H t 0 lt (grind (sp.6)) in
+      let pk : (q : Option (ℕ × ℕ × ℕ)) → dslot t ≡ q →
+          pick (dslot (slot_at H2 0)) (dslot (slot_at H2 1)) ≡ pick q (dslot (slot_at f0 1)) =
+        λ q e. ap (λ w. pick (dslot w) (dslot (slot_at H2 1))) a0 ∙ ap (λ w. pick (dslot t) (dslot w)) a1 ∙
+          ap (λ w. pick w (dslot (slot_at f0 1))) e in
+      let nc : t ≡ new_slot d pg r → opened (crashed f0 d pg g t) ≡ Some (committed d pg r) =
+        λ tw. ap (λ q. opened q) eC ∙
+          fin-new H2 l2 mg (pk (Some (suc s.1, r, length pg)) (ap dslot tw ∙ sn) ∙
+            (pick-new (dslot (slot_at f0 0)) (dslot (slot_at f0 1)) s r (length pg) op.1).1 p.0 ∙
+            ap (λ j. Some (j, suc s.1, r, length pg)) (sym o0)) in
+      (nc, elim ld [
+        inl tn ↦ inl (ap (λ q. opened q) eC ∙
+          fin-old H2 l2 mg (pk None tn ∙ (pick-alone (dslot (slot_at f0 0)) (dslot (slot_at f0 1)) s op.1).1 p.0))
+      | inr w ↦ elim w [
+          inl to ↦ inl (ap (λ q. opened q) eC ∙
+            fin-old H2 l2 mg (pk (dslot (slot_at f0 0)) (ap dslot (to ∙ ap (λ j. slot_at f0 j) o0)) ∙ op.1))
+        | inr tw ↦ inr (nc tw)
+        ]
+      ])
+  ]
+
+pub slot-len : (d : State) (pg : Pages) (r : ℕ) → length (new_slot d pg r) ≡ 32
+slot-len d pg r = grind
+
+-- The theorem of a commit, from a file that holds the state `d`, with the map `m`, to the pages `pg` with root `r`
+-- and the map `m2`. A crash at any point leaves a file that holds `m` or `m2`: before the slot write, whatever lies
+-- past the end of the old pages; during it, whatever way the slot write lands. After the last sync the file holds
+-- the committed state, which is what the store keeps in memory.
+pub commit-crash : (f0 : Bytes) (d : State) (m : Map) (pg : Pages) (r : ℕ) (m2 : Map) → opened f0 ≡ Some d →
+  content d.3 d.2 ≡ Some m → Commits d pg r m2 →
+  ((g : Bytes) → held (take d.4 f0 ++ g) ≡ Some m) ×
+  ((g t : Bytes) → length t ≡ 32 → Lands f0 d pg r t →
+    (held (crashed f0 d pg g t) ≡ Some m) ⊎ (held (crashed f0 d pg g t) ≡ Some m2)) ×
+  ((g : Bytes) → opened (crashed f0 d pg g (new_slot d pg r)) ≡ Some (committed d pg r))
+commit-crash f0 d m pg r m2 h hm cm =
+  (λ g. ap (λ o. ocase o None (λ e. content e.3 e.2)) (crash-pages f0 d h g) ∙ hm,
+   λ g t lt ld. elim (crash-slot f0 d pg r m2 g t h cm lt ld).1 [
+       inl a ↦ inl (ap (λ o. ocase o None (λ e. content e.3 e.2)) a ∙ hm)
+     | inr b ↦ inr (ap (λ o. ocase o None (λ e. content e.3 e.2)) b ∙ cm.2)
+     ],
+   λ g. (crash-slot f0 d pg r m2 g (new_slot d pg r) h cm (slot-len d pg r) (inr (inr refl))).0 refl)
+
+-- An opened store has a tree at its root.
+pub opened-content : (f : Bytes) (d : State) → opened f ≡ Some d → content d.3 d.2 ≢ None
+opened-content f d h =
+  let o = opened-some f d h in
+  λ z. let w : content o.1.0 o.0.2 ≡ None = subst (λ q. content q.3 q.2 ≡ None) o.4 z in absurd (grind (w, o.3.4))
+
+-- An opened store's pages end within the file, after the header.
+pub opened-end : (f : Bytes) (d : State) → opened f ≡ Some d → (72 ≤ d.4) × (d.4 ≤ length f)
+opened-end f d h =
+  let sp = opened-split f d h in
+  let lf : length f ≡ 72 + (length sp.3 + length sp.1.1) =
+    ap length sp.9 ∙ grind (length-append (take 72 f) (sp.3 ++ sp.1.1), length-append sp.3 sp.1.1, sp.6) in
+  (grind (sp.5), grind (sp.5, lf))
+
+-- A write at or before the end makes nothing shorter.
+pub length-put-ge : (f bs : Bytes) (off : ℕ) → off ≤ length f → length f ≤ length (put_at f off bs)
+length-put-ge f bs off le =
+  grind (length-append (take off f ++ bs) (drop (off + length bs) f), length-append (take off f) bs,
+    length-take off f, length-drop (off + length bs) f, le)
+
+-- The two writes of a commit, pages at the old end and then the new slot in the other place, open to the new state.
+pub commit-ok : (f0 : Bytes) (d : State) (pg : Pages) (r : ℕ) (out sb : Bytes) (nx : ℕ) → opened f0 ≡ Some d →
+  content pg r ≢ None → take (length d.3) pg ≡ d.3 → fitall (drop (length d.3) pg) ≡ true → suc d.1 ≤ most →
+  r ≤ most → length pg ≤ most → out ≡ encpages (drop (length d.3) pg) → sb ≡ encslot (suc d.1) r (length pg) →
+  nx ≡ other d.0 → opened (put_at (put_at f0 d.4 out) (8 + 32 * nx) sb) ≡ Some (nx, suc d.1, r, pg, d.4 + length out)
+commit-ok f0 d pg r out sb nx h c tk fa t1 r1 l1 eo es en =
+  let cs : content pg r ≡ Some (mapof pg r) = content-some pg r c in
+  let hm : content d.3 d.2 ≡ Some (mapof d.3 d.2) = content-some d.3 d.2 (opened-content f0 d h) in
+  let cm : Commits d pg r (mapof pg r) = (tk, fa, cs, t1, r1, l1) in
+  let np = new_pages d pg in
+  let cc : opened (put_at (put_at f0 d.4 np) (8 + 32 * other d.0) (new_slot d pg r)) ≡
+      Some (other d.0, suc d.1, r, pg, d.4 + length np) =
+    (commit-crash f0 d (mapof d.3 d.2) pg r (mapof pg r) h hm cm).2 (drop (d.4 + length np) f0) in
+  let c1 = subst (λ o. opened (put_at (put_at f0 d.4 o) (8 + 32 * other d.0) (new_slot d pg r)) ≡
+      Some (other d.0, suc d.1, r, pg, d.4 + length o)) (sym eo) cc in
+  let c2 = subst (λ s. opened (put_at (put_at f0 d.4 out) (8 + 32 * other d.0) s) ≡
+      Some (other d.0, suc d.1, r, pg, d.4 + length out)) (sym es) c1 in
+  subst (λ n. opened (put_at (put_at f0 d.4 out) (8 + 32 * n) sb) ≡ Some (n, suc d.1, r, pg, d.4 + length out)) (sym en) c2
+
+-- A commit as events: the history that `commit` adds, for the state `d`, the pages `pg` and the root `r`.
+abbrev pub cevs : State → Pages → ℕ → List Event
+cevs d pg r = commit_evs d.4 (new_pages d pg) (slot_off (other d.0)) (new_slot d pg r)
+
+-- A write that lands shorter than the slot is the slot written with the old bytes after it.
+pub pad-put : (l t : Bytes) (off : ℕ) → off + 32 ≤ length l → length t ≤ 32 →
+  put_at l off t ≡ put_at l off (t ++ take (32 - length t) (drop (off + length t) l))
+pad-put l t off le lt =
+  let A = take (32 - length t) (drop (off + length t) l) in
+  let la : length A ≡ 32 - length t = grind (length-take (32 - length t) (drop (off + length t) l),
+    length-drop (off + length t) l, le, lt) in
+  let l2 : length (t ++ A) ≡ 32 = grind (length-append t A, la, lt) in
+  let dd : drop (32 - length t) (drop (off + length t) l) ≡ drop (off + 32) l =
+    drop-drop (32 - length t) (off + length t) l ∙ ap (λ n. drop n l) (grind (lt)) in
+  let sp : drop (off + length t) l ≡ A ++ drop (off + 32) l =
+    sym (take-append-drop (32 - length t) (drop (off + length t) l)) ∙ ap (λ q. A ++ q) dd in
+  let rhs : put_at l off (t ++ A) ≡ (take off l ++ (t ++ A)) ++ drop (off + 32) l =
+    ap (λ n. (take off l ++ (t ++ A)) ++ drop (off + n) l) l2 in
+  ap (λ q. (take off l ++ t) ++ q) sp ∙ grind (append_assoc) ∙ sym rhs
+
+-- The bytes that a commit's events leave, at each prefix, and each way that its writes land. Before the slot is
+-- written, the old map; while it is written, the old map or the new one, if the slot is left as `SlotLands` says;
+-- after the last sync, the new map.
+pub commit-steps : (b0 : Bytes) (d : State) (m : Map) (pg : Pages) (r : ℕ) (m2 : Map) → opened b0 ≡ Some d →
+  content d.3 d.2 ≡ Some m → Commits d pg r m2 → (j : ℕ) (cs : List (Option Bytes)) →
+  fitsw (go b0 [] (take j (cevs d pg r))).1 cs ≡ true →
+  SlotLands b0 (other d.0) (new_slot d pg r) (slot_at (image b0 (take j (cevs d pg r)) cs) (other d.0)) →
+  (held (image b0 (take j (cevs d pg r)) cs) ≡ Some m) ⊎ (held (image b0 (take j (cevs d pg r)) cs) ≡ Some m2)
+commit-steps b0 d m pg r m2 h hm cm zero cs fi sl =
+  inl (ap (λ o. ocase o None (λ e. content e.3 e.2)) h ∙ hm)
+commit-steps b0 d m pg r m2 h hm cm (suc zero) [] fi sl =
+  inl (ap (λ o. ocase o None (λ e. content e.3 e.2)) h ∙ hm)
+commit-steps b0 d m pg r m2 h hm cm (suc zero) (None ∷ cs) fi sl =
+  inl (ap (λ o. ocase o None (λ e. content e.3 e.2)) h ∙ hm)
+commit-steps b0 d m pg r m2 h hm cm (suc zero) (Some t ∷ cs) fi sl =
+  let cc = commit-crash b0 d m pg r m2 h hm cm in
+  let e : put_at b0 d.4 t ≡ take d.4 b0 ++ (t ++ drop (d.4 + length t) b0) = grind (append_assoc) in
+  inl (ap held e ∙ cc.0 (t ++ drop (d.4 + length t) b0))
+commit-steps b0 d m pg r m2 h hm cm (suc (suc zero)) cs fi sl =
+  let cc = commit-crash b0 d m pg r m2 h hm cm in
+  let np = new_pages d pg in
+  let e : put_at b0 d.4 np ≡ take d.4 b0 ++ (np ++ drop (d.4 + length np) b0) = grind (append_assoc) in
+  inl (ap held e ∙ cc.0 (np ++ drop (d.4 + length np) b0))
+commit-steps b0 d m pg r m2 h hm cm (suc (suc (suc zero))) [] fi sl =
+  let cc = commit-crash b0 d m pg r m2 h hm cm in
+  let np = new_pages d pg in
+  let e : put_at b0 d.4 np ≡ take d.4 b0 ++ (np ++ drop (d.4 + length np) b0) = grind (append_assoc) in
+  inl (ap held e ∙ cc.0 (np ++ drop (d.4 + length np) b0))
+commit-steps b0 d m pg r m2 h hm cm (suc (suc (suc zero))) (None ∷ cs) fi sl =
+  let cc = commit-crash b0 d m pg r m2 h hm cm in
+  let np = new_pages d pg in
+  let e : put_at b0 d.4 np ≡ take d.4 b0 ++ (np ++ drop (d.4 + length np) b0) = grind (append_assoc) in
+  inl (ap held e ∙ cc.0 (np ++ drop (d.4 + length np) b0))
+commit-steps b0 d m pg r m2 h hm cm (suc (suc (suc zero))) (Some t ∷ cs) fi sl =
+  let cc = commit-crash b0 d m pg r m2 h hm cm in
+  let np = new_pages d pg in
+  let j = other d.0 in
+  let g = drop (d.4 + length np) b0 in
+  let d1 = put_at b0 d.4 np in
+  let oe = opened-end b0 d h in
+  let l1 : 72 ≤ length d1 = grind (oe, length-put-ge b0 np d.4 oe.1) in
+  let jl : j ≤ 1 = grind in
+  let so : slot_off j + 32 ≤ length d1 = grind (l1, jl) in
+  let lt : length t ≤ 32 = grind (fi, slot-len d pg r) in
+  let t2 = t ++ take (32 - length t) (drop (slot_off j + length t) d1) in
+  let pp : put_at d1 (slot_off j) t ≡ put_at d1 (slot_off j) t2 = pad-put d1 t (slot_off j) so lt in
+  let l2 : length t2 ≡ 32 = grind (length-append t (take (32 - length t) (drop (slot_off j + length t) d1)),
+    length-take (32 - length t) (drop (slot_off j + length t) d1), length-drop (slot_off j + length t) d1, so, lt) in
+  let st : slot_at (put_at d1 (slot_off j) t2) j ≡ t2 = slot-put-same d1 t2 j l2 so in
+  let ld : Lands b0 d pg r t2 = subst (λ q. SlotLands b0 j (new_slot d pg r) q) (ap (λ q. slot_at q j) pp ∙ st) sl in
+  let k = cc.1 g t2 l2 ld in
+  elim k [
+    inl a ↦ inl (ap held pp ∙ a)
+  | inr b ↦ inr (ap held pp ∙ b)
+  ]
+commit-steps b0 d m pg r m2 h hm cm (suc (suc (suc (suc j)))) cs fi sl =
+  let cc = commit-crash b0 d m pg r m2 h hm cm in
+  let o = cc.2 (drop (d.4 + length (new_pages d pg)) b0) in
+  let tk : take (suc (suc (suc (suc j)))) (cevs d pg r) ≡ cevs d pg r =
+    take_of_length-le (cevs d pg r) {i = suc (suc (suc (suc j)))} (grind) in
+  let fin : held (image b0 (cevs d pg r) cs) ≡ Some m2 = ap (λ q. ocase q None (λ e. content e.3 e.2)) o ∙ cm.2 in
+  inr (ap (λ p. held (image b0 p cs)) tk ∙ fin)
+
+-- After the last sync of a commit, whatever the landing, the bytes are those of both writes.
+pub commit-image : (b0 : Bytes) (d : State) (pg : Pages) (r : ℕ) (cs : List (Option Bytes)) →
+  image b0 (cevs d pg r) cs ≡ put_at (put_at b0 d.4 (new_pages d pg)) (slot_off (other d.0)) (new_slot d pg r)
+commit-image b0 d pg r cs = refl

@@ -1,0 +1,244 @@
+-- Copyright 2026 The redb-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the code's steps over entries do, in the terms of the specs.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌-◌,
+    ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, take, drop, refl, ◌⊎◌, inl, inr, ◌*◌
+from native.List use get_elem?, set, get_elem?-eq-none, drop-drop, drop_of_length-le, drop-length, take_of_length-le, length-drop
+from Rattle.redb.specs.Lemmas.Order use bool-cases, above-trans
+from RattleGenerated.Prelude use Option, None, Some
+from std.List use append-nil, append_assoc
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, at_drop
+from Rattle.redb.types use Page, Leaf, Branch
+from std.Path use ap, sym, ◌∙◌, subst
+from Rattle.redb.specs use Bytes, Entries, Map, Pages, before, route, child, relabel, replace, walk, walks, encb, u64, encpairs, encents, encpages, encp, rd, rdb, ocase, dpairs, dents, dpage, dpages, put_at, sorted, above, kids, kid, tree, both, under, opened, pick, dslot, slot_at, magic, content, start, same
+
+pub route-short : (l : Entries) (k : Bytes) → length l ≤ 1 → route l k ≡ 0
+route-short [] k h = refl
+route-short (e ∷ []) k h = refl
+route-short (e ∷ d ∷ es) k h = absurd (grind (h))
+
+pub route-step : (l : Entries) (j : ℕ) (k : Bytes) (d : Bytes × ℕ) → get_elem? l (suc j) ≡ Some d →
+  route (drop j l) k ≡ cond (before k d.0) 0 (suc (route (drop (suc j) l) k))
+route-step [] j k d h = absurd (grind (h))
+route-step (e ∷ []) zero k d h = absurd (grind (h))
+route-step (e ∷ c ∷ es) zero k d h =
+  let dc : c ≡ d = grind (h) in
+  let r : route (e ∷ d ∷ es) k ≡ cond (before k d.0) 0 (suc (route (d ∷ es) k)) = refl in
+  let a : drop 0 (e ∷ c ∷ es) ≡ e ∷ d ∷ es = grind (dc) in
+  let b : drop 1 (e ∷ c ∷ es) ≡ d ∷ es = grind (dc) in
+  ap (λ q. route q k) a ∙ r ∙ ap (λ q. cond (before k d.0) 0 (suc (route q k))) (sym b)
+route-step (e ∷ es) (suc j) k d h = route-step es j k d h
+
+pub child-at : (es : Entries) (j : ℕ) (e : Bytes × ℕ) → get_elem? es j ≡ Some e → child es j ≡ e.1
+child-at [] j e h = absurd (grind (h))
+child-at (c ∷ es) zero e h = grind (h)
+child-at (c ∷ es) (suc j) e h = child-at es j e h
+
+pub child-out : (es : Entries) (j : ℕ) → length es ≤ j → child es j ≡ 0
+child-out [] j h = refl
+child-out (c ∷ es) zero h = absurd (grind (h))
+child-out (c ∷ es) (suc j) h = child-out es j (grind (h))
+
+pub relabel-set : (s : Bytes) (rs : Entries) (x : Bytes × ℕ) → get_elem? rs 0 ≡ Some x → relabel s rs ≡ set rs 0 (s, x.1)
+relabel-set s [] x h = absurd (grind (h))
+relabel-set s (r ∷ rs) x h = grind (h)
+
+pub relabel-nil : (s : Bytes) (rs : Entries) → length rs ≤ 0 → relabel s rs ≡ rs
+relabel-nil s [] h = refl
+relabel-nil s (r ∷ rs) h = absurd (grind (h))
+
+pub replace-mid : (es : Entries) (j : ℕ) (rs : Entries) (e : Bytes × ℕ) → get_elem? es j ≡ Some e →
+  replace es j rs ≡ take j es ++ (relabel e.0 rs ++ drop (suc j) es)
+replace-mid [] j rs e h = absurd (grind (h))
+replace-mid (c ∷ es) zero rs e h =
+  let ce : c ≡ e = grind (h) in
+  ap (λ q. relabel q.0 rs ++ es) ce ∙ grind
+replace-mid (c ∷ es) (suc j) rs e h = ap (λ q. c ∷ q) (replace-mid es j rs e h) ∙ grind
+
+pub replace-end : (es : Entries) (j : ℕ) (rs : Entries) → length es ≤ j → replace es j rs ≡ es ++ rs
+replace-end [] j rs h = refl
+replace-end (c ∷ es) zero rs h = absurd (grind (h))
+replace-end (c ∷ es) (suc j) rs h = ap (λ q. c ∷ q) (replace-end es j rs (grind (h)))
+
+pub walk-none : (pg : Pages) (n i : ℕ) → length pg ≤ i → walk pg n i ≡ []
+walk-none pg zero i h = refl
+walk-none pg (suc n) i h = grind (get_elem?-eq-none pg {n = i} h)
+
+pub walks-snoc : (f : ℕ → Map) (l : Entries) (e : Bytes × ℕ) → walks f (l ++ [ e ]) ≡ walks f l ++ f e.1
+walks-snoc f [] e = grind (append-nil (f e.1))
+walks-snoc f (c ∷ l) e = ap (λ q. f c.1 ++ q) (walks-snoc f l e) ∙ sym (append_assoc (f c.1) (walks f l) (f e.1))
+
+pub walk-leaf : (pg : Pages) (n i : ℕ) (m : Map) → get_elem? pg i ≡ Some (Leaf m) → walk pg (suc n) i ≡ m
+walk-leaf pg n i m h = grind (h)
+
+pub walk-branch : (pg : Pages) (n i : ℕ) (es : Entries) → get_elem? pg i ≡ Some (Branch es) →
+  walk pg (suc n) i ≡ walks (λ c. walk pg n c) es
+walk-branch pg n i es h = grind (h)
+
+pub encpairs-snoc : (l : Map) (p : Bytes × Bytes) → encpairs (l ++ [ p ]) ≡ encpairs l ++ (encb p.0 ++ encb p.1)
+encpairs-snoc [] p = append-nil (encb p.0 ++ encb p.1)
+encpairs-snoc (q ∷ l) p =
+  ap (λ z. (encb q.0 ++ encb q.1) ++ z) (encpairs-snoc l p) ∙
+  sym (append_assoc (encb q.0 ++ encb q.1) (encpairs l) (encb p.0 ++ encb p.1))
+
+pub encents-snoc : (l : Entries) (e : Bytes × ℕ) → encents (l ++ [ e ]) ≡ encents l ++ (encb e.0 ++ u64 e.1)
+encents-snoc [] e = append-nil (encb e.0 ++ u64 e.1)
+encents-snoc (q ∷ l) e =
+  ap (λ z. (encb q.0 ++ u64 q.1) ++ z) (encents-snoc l e) ∙
+  sym (append_assoc (encb q.0 ++ u64 q.1) (encents l) (encb e.0 ++ u64 e.1))
+
+pub dstep : (l : Bytes) (q b : ℕ) → get_elem? l q ≡ Some b → (r : ℕ) → r ≡ q + 1 → drop q l ≡ b ∷ drop r l
+dstep l q b h r e = drop_next l q h ∙ ap (λ n. b ∷ drop n l) (sym e)
+
+pub rd8-cons : (b0 b1 b2 b3 b4 b5 b6 b7 : ℕ) (rest : Bytes) →
+  rd 8 (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ rest)
+    ≡ Some (b0 + 256 * (b1 + 256 * (b2 + 256 * (b3 + 256 * (b4 + 256 * (b5 + 256 * (b6 + 256 * b7)))))), rest)
+rd8-cons b0 b1 b2 b3 b4 b5 b6 b7 rest = grind
+
+pub rd8-at : (l : Bytes) (p b0 b1 b2 b3 b4 b5 b6 b7 : ℕ) →
+  get_elem? l p ≡ Some b0 → get_elem? l (p + 1) ≡ Some b1 → get_elem? l (p + 2) ≡ Some b2 →
+  get_elem? l (p + 3) ≡ Some b3 → get_elem? l (p + 4) ≡ Some b4 → get_elem? l (p + 5) ≡ Some b5 →
+  get_elem? l (p + 6) ≡ Some b6 → get_elem? l (p + 7) ≡ Some b7 →
+  rd 8 (drop p l)
+    ≡ Some (b0 + 256 * (b1 + 256 * (b2 + 256 * (b3 + 256 * (b4 + 256 * (b5 + 256 * (b6 + 256 * b7)))))), drop (p + 8) l)
+rd8-at l p b0 b1 b2 b3 b4 b5 b6 b7 h0 h1 h2 h3 h4 h5 h6 h7 =
+  let e0 = dstep l p b0 h0 (p + 1) refl in
+  let e1 = dstep l (p + 1) b1 h1 (p + 2) (grind) in
+  let e2 = dstep l (p + 2) b2 h2 (p + 3) (grind) in
+  let e3 = dstep l (p + 3) b3 h3 (p + 4) (grind) in
+  let e4 = dstep l (p + 4) b4 h4 (p + 5) (grind) in
+  let e5 = dstep l (p + 5) b5 h5 (p + 6) (grind) in
+  let e6 = dstep l (p + 6) b6 h6 (p + 7) (grind) in
+  let e7 = dstep l (p + 7) b7 h7 (p + 8) (grind) in
+  let w : drop p l ≡ b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ drop (p + 8) l =
+    e0 ∙ ap (λ q. b0 ∷ q) (e1 ∙ ap (λ q. b1 ∷ q) (e2 ∙ ap (λ q. b2 ∷ q) (e3 ∙ ap (λ q. b3 ∷ q) (e4 ∙
+      ap (λ q. b4 ∷ q) (e5 ∙ ap (λ q. b5 ∷ q) (e6 ∙ ap (λ q. b6 ∷ q) e7)))))) in
+  ap (λ q. rd 8 q) w ∙ rd8-cons b0 b1 b2 b3 b4 b5 b6 b7 (drop (p + 8) l)
+
+pub at-drop : (l : Bytes) (p i : ℕ) → get_elem? (drop p l) i ≡ get_elem? l (p + i)
+at-drop l p i = sym (at_drop (drop p l) i) ∙ ap (λ q. get_elem? q 0) (drop-drop i p l) ∙ at_drop l (p + i)
+
+mod _ {T : Type 0} where
+  pub ocase-cons : (o : Option (List T × Bytes)) (acc : List T) (p : T) →
+    ocase {B = Option (List T × Bytes)} (ocase {B = Option (List T × Bytes)} o None (λ z. Some (p ∷ z.0, z.1))) None
+      (λ z. Some (acc ++ z.0, z.1))
+    ≡ ocase {B = Option (List T × Bytes)} o None (λ z. Some ((acc ++ [ p ]) ++ z.0, z.1))
+  ocase-cons None acc p = refl
+  ocase-cons (Some z) acc p = ap (λ q. Some (q, z.1)) (sym (append_assoc acc [ p ] z.0))
+
+pub dpairs-step : (m : ℕ) (l l1 l2 k v : Bytes) → rdb l ≡ Some (k, l1) → rdb l1 ≡ Some (v, l2) →
+  dpairs (suc m) l ≡ ocase {B = Option (Map × Bytes)} (dpairs m l2) None (λ z. Some ((k, v) ∷ z.0, z.1))
+dpairs-step m l l1 l2 k v a b = grind (a, b)
+
+pub dpairs-fail1 : (m : ℕ) (l : Bytes) → rdb l ≡ None → dpairs (suc m) l ≡ None
+dpairs-fail1 m l a = grind (a)
+
+pub dpairs-fail2 : (m : ℕ) (l l1 k : Bytes) → rdb l ≡ Some (k, l1) → rdb l1 ≡ None → dpairs (suc m) l ≡ None
+dpairs-fail2 m l l1 k a b = grind (a, b)
+
+pub dents-step : (m : ℕ) (l l1 l2 s : Bytes) (x : ℕ) → rdb l ≡ Some (s, l1) → rd 8 l1 ≡ Some (x, l2) →
+  dents (suc m) l ≡ ocase {B = Option (Entries × Bytes)} (dents m l2) None (λ z. Some ((s, x) ∷ z.0, z.1))
+dents-step m l l1 l2 s x a b = grind (a, b)
+
+pub dents-fail1 : (m : ℕ) (l : Bytes) → rdb l ≡ None → dents (suc m) l ≡ None
+dents-fail1 m l a = grind (a)
+
+pub dents-fail2 : (m : ℕ) (l l1 s : Bytes) → rdb l ≡ Some (s, l1) → rd 8 l1 ≡ None → dents (suc m) l ≡ None
+dents-fail2 m l l1 s a b = grind (a, b)
+
+pub dpages-step : (m : ℕ) (l l1 : Bytes) (p : Page) → dpage l ≡ Some (p, l1) →
+  dpages (suc m) l ≡ ocase {B = Option (Pages × Bytes)} (dpages m l1) None (λ z. Some (p ∷ z.0, z.1))
+dpages-step m l l1 p a = grind (a)
+
+pub dpages-fail : (m : ℕ) (l : Bytes) → dpage l ≡ None → dpages (suc m) l ≡ None
+dpages-fail m l a = grind (a)
+
+pub dpage-leaf : (rest : Bytes) → dpage (0 ∷ rest) ≡ ocase {B = Option (Page × Bytes)} (rd 8 rest) None (λ x.
+  ocase {B = Option (Page × Bytes)} (dpairs x.0 x.1) None (λ y. Some (Leaf y.0, y.1)))
+dpage-leaf rest = refl
+
+pub dpage-branch : (rest : Bytes) → dpage (1 ∷ rest) ≡ ocase {B = Option (Page × Bytes)} (rd 8 rest) None (λ x.
+  ocase {B = Option (Page × Bytes)} (dents x.0 x.1) None (λ y. Some (Branch y.0, y.1)))
+dpage-branch rest = refl
+
+pub dpage-other : (t : ℕ) (rest : Bytes) → (t ≡ 0 → ⊥) → (t ≡ 1 → ⊥) → dpage (t ∷ rest) ≡ None
+dpage-other t rest a b = grind (a, b)
+
+pub drop2 : {T : Type 0} (l : List T) (j : ℕ) (e d : T) → get_elem? l j ≡ Some e → get_elem? l (j + 1) ≡ Some d →
+  drop j l ≡ e ∷ d ∷ drop (j + 2) l
+drop2 l j e d a b =
+  drop_next l j a ∙ ap (λ q. e ∷ q) (drop_next l (j + 1) b ∙ ap (λ n. d ∷ drop n l) (grind))
+
+pub drop1 : {T : Type 0} (l : List T) (j : ℕ) (e : T) → get_elem? l j ≡ Some e → length l ≤ j + 1 → drop j l ≡ [ e ]
+drop1 l j e a h = drop_next l j a ∙ ap (λ q. e ∷ q) (drop_of_length-le l {i = j + 1} h)
+
+pub sorted-step : (a b : Bytes × Bytes) (r : Map) → sorted (a ∷ b ∷ r) ≡ (before a.0 b.0 && sorted (b ∷ r))
+sorted-step a b r =
+  bool-cases {A = sorted (a ∷ b ∷ r) ≡ (before a.0 b.0 && sorted (b ∷ r))} (before a.0 b.0)
+    (λ ab. bool-cases {A = sorted (a ∷ b ∷ r) ≡ (before a.0 b.0 && sorted (b ∷ r))} (above b.0 r && sorted r)
+      (λ s. let ar : above a.0 r ≡ true = above-trans a.0 b.0 r ab (grind (s)) in grind (ab, s, ar))
+      (λ s. grind (ab, s)))
+    (λ ab. grind (ab))
+
+pub sorted-short : (l : Map) → length l ≤ 1 → sorted l ≡ true
+sorted-short [] h = refl
+sorted-short (a ∷ []) h = refl
+sorted-short (a ∷ b ∷ r) h = absurd (grind (h))
+
+pub kid-out : (pg : Pages) (n i c : ℕ) (l : Bytes) (h : Option Bytes) → i ≤ c → kid pg n i c l h ≡ None
+kid-out pg n i c l h le = grind (le)
+
+pub kid-in : (pg : Pages) (n i c : ℕ) (l : Bytes) (h : Option Bytes) → c < i → kid pg n i c l h ≡ tree pg n c l h
+kid-in pg n i c l h lt = grind (lt)
+
+pub both-shift : (a b : Map) (x : Option Map) → both (Some a) (both (Some b) x) ≡ both (Some (a ++ b)) x
+both-shift a b None = refl
+both-shift a b (Some c) = ap (λ q. Some q) (sym (append_assoc a b c))
+
+pub kids-fail-fit : (f : ℕ → Bytes → Option Bytes → Option Map) (lo : Bytes) (hi : Option Bytes) (e d : Bytes × ℕ)
+  (r : Entries) → (before lo d.0 && under hi d.0) ≡ false → kids f lo hi (e ∷ d ∷ r) ≡ None
+kids-fail-fit f lo hi e d r h = grind (h)
+
+pub kids-fail-kid : (f : ℕ → Bytes → Option Bytes → Option Map) (lo : Bytes) (hi : Option Bytes) (e d : Bytes × ℕ)
+  (r : Entries) → f e.1 lo (Some d.0) ≡ None → kids f lo hi (e ∷ d ∷ r) ≡ None
+kids-fail-kid f lo hi e d r h =
+  bool-cases {A = kids f lo hi (e ∷ d ∷ r) ≡ None} (before lo d.0 && under hi d.0) (λ c. grind (c, h)) (λ c. grind (c))
+
+pub kids-step : (f : ℕ → Bytes → Option Bytes → Option Map) (lo : Bytes) (hi : Option Bytes) (e d : Bytes × ℕ)
+  (r : Entries) (m : Map) → (before lo d.0 && under hi d.0) ≡ true → f e.1 lo (Some d.0) ≡ Some m →
+  kids f lo hi (e ∷ d ∷ r) ≡ both (Some m) (kids f d.0 hi (d ∷ r))
+kids-step f lo hi e d r m c h = grind (c, h)
+
+pub drop-start : (f : Bytes) (st : ℕ) → (st ≡ 72) ⊎ ((st ≡ length f) × (length f < 72)) → drop st f ≡ drop 72 f
+drop-start f st h = elim h [
+    inl e ↦ ap (λ n. drop n f) e
+  | inr e ↦ ap (λ n. drop n f) e.0 ∙ drop-length f ∙ sym (drop_of_length-le f {i = 72} (grind (e.1)))
+  ]
+
+pub take-short : {T : Type 0} (l : List T) (i n : ℕ) → length l ≤ i → i ≤ n → take i l ≡ take n l
+take-short l i n a b = take_of_length-le l {i = i} a ∙ sym (take_of_length-le l {i = n} (grind (a, b)))
+
+pub opened-at : (f : Bytes) (s : ℕ × ℕ × ℕ × ℕ) (pg : Pages) (q : ℕ) →
+  same (take 8 f) magic ≡ true → pick (dslot (slot_at f 0)) (dslot (slot_at f 1)) ≡ Some s →
+  dpages s.3 (drop start f) ≡ Some (pg, drop q f) → q ≤ length f →
+  opened f ≡ cond (ltb s.2 s.3) (ocase (content pg s.2) None (λ m. Some (s.0, s.1, s.2, pg, q))) None
+opened-at f s pg q mg pk dp le =
+  let e : length f - length (drop q f) ≡ q = grind (length-drop q f, le) in
+  grind (mg, pk, dp, e)
+
+pub opened-nopages : (f : Bytes) (s : ℕ × ℕ × ℕ × ℕ) →
+  same (take 8 f) magic ≡ true → pick (dslot (slot_at f 0)) (dslot (slot_at f 1)) ≡ Some s →
+  dpages s.3 (drop start f) ≡ None → opened f ≡ None
+opened-nopages f s mg pk dp = grind (mg, pk, dp)
+
+pub put-long : (D bs : Bytes) (off : ℕ) → put_at D off bs ≡ (take off D ++ bs) ++ drop (length bs) (drop off D)
+put-long D bs off = ap (λ q. (take off D ++ bs) ++ q) (grind (drop-drop (length bs) off D))
+
+pub put-short : (D bs : Bytes) (off : ℕ) → length (drop off D) ≤ length bs → put_at D off bs ≡ take off D ++ bs
+put-short D bs off le =
+  put-long D bs off ∙ ap (λ q. (take off D ++ bs) ++ q) (drop_of_length-le (drop off D) {i = length bs} le) ∙
+  append-nil (take off D ++ bs)

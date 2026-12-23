@@ -1,0 +1,254 @@
+-- Copyright 2026 The redb-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The file's format. Each decoder reads back what its encoder writes, when the numbers fit in 8 bytes; and each
+-- decoder looks only at the bytes that it takes, so that what follows them may be anything.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌-◌,
+    ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, take, drop, refl, ◌/◌, ◌%◌, ◌*◌, ◌^◌
+from native.List use length-append, length-drop, length-take, take-append-drop
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌, subst
+from Rattle.redb.types use Page, Leaf, Branch
+from Rattle.redb.specs use Bytes, Map, Entries, Pages, ocase, le, u64, rd, encb, rdb, encpairs, encents, encp,
+    encpages, dpairs, dents, dpage, dpages, most, fitpairs, fitents, fits, fitall
+from Rattle.redb.specs.Lemmas.Order use bool-cases
+
+pub take-app-exact : (v r : Bytes) → take (length v) (v ++ r) ≡ v
+take-app-exact [] r = grind
+take-app-exact (x ∷ v) r = grind (take-app-exact v r)
+
+pub drop-app-exact : (v r : Bytes) → drop (length v) (v ++ r) ≡ r
+drop-app-exact [] r = grind
+drop-app-exact (x ∷ v) r = grind (drop-app-exact v r)
+
+pub ocase-some : {A B R : Type 0} (o : Option A) (f : A → Option B) (v : B) → ocase o None f ≡ Some v →
+  ((a : A) → o ≡ Some a → f a ≡ Some v → R) → R
+ocase-some None f v h k = absurd (grind (h))
+ocase-some (Some a) f v h k = k a refl h
+
+-- A decoder that looks only at what it takes.
+abbrev pub Prefix : {A : Type 0} → (Bytes → Option (A × Bytes)) → Type 0
+Prefix {A} d = (bs : Bytes) (v : A) (rest : Bytes) → d bs ≡ Some (v, rest) →
+  (X : Bytes) × (bs ≡ X ++ rest) × ((r2 : Bytes) → d (X ++ r2) ≡ Some (v, r2))
+
+pub rd-prefix : (k : ℕ) → Prefix (rd k)
+rd-prefix zero bs v rest h = ([], grind (h), λ r2. grind (h))
+rd-prefix (suc k) [] v rest h = absurd (grind (h))
+rd-prefix (suc k) (b ∷ bs) v rest h =
+  ocase-some (rd k bs) (λ x. Some (b + 256 * x.0, x.1)) (v, rest) h
+    (λ a e g. let p = rd-prefix k bs a.0 a.1 (grind (e)) in
+      (b ∷ p.0, grind (p.1, g), λ r2. grind (p.2 r2, g)))
+
+pub rdb-prefix : Prefix rdb
+rdb-prefix bs v rest h =
+  ocase-some (rd 8 bs) (λ x. cond (leb x.0 (length x.1)) (Some (take x.0 x.1, drop x.0 x.1)) None) (v, rest) h
+    (λ a e g. let p = rd-prefix 8 bs a.0 a.1 (grind (e)) in
+      bool-cases (leb a.0 (length a.1))
+        (λ c. let tv : take a.0 a.1 ≡ v = grind (c, g) in
+          let dr : drop a.0 a.1 ≡ rest = grind (c, g) in
+          let split : a.1 ≡ v ++ rest = sym (take-append-drop a.0 a.1) ∙ grind (tv, dr) in
+          (p.0 ++ v, grind (p.1, split, append_assoc p.0 v rest),
+           λ r2. let q = p.2 (v ++ r2) in
+             let lv : length v ≡ a.0 = grind (c, tv, length-take a.0 a.1) in
+             grind (append_assoc p.0 v r2, q, lv, take-app-exact v r2, drop-app-exact v r2, length-append v r2)))
+        (λ c. absurd (grind (c, g))))
+
+pub dpairs-prefix : (n : ℕ) → Prefix (dpairs n)
+dpairs-prefix zero bs v rest h = ([], grind (h), λ r2. grind (h))
+dpairs-prefix (suc n) bs v rest h =
+  ocase-some (rdb bs) (λ x. ocase (rdb x.1) None (λ y. ocase (dpairs n y.1) None (λ z. Some ((x.0, y.0) ∷ z.0, z.1))))
+    (v, rest) h (λ a ea ga.
+  ocase-some (rdb a.1) (λ y. ocase (dpairs n y.1) None (λ z. Some ((a.0, y.0) ∷ z.0, z.1))) (v, rest) ga (λ b eb gb.
+  ocase-some (dpairs n b.1) (λ z. Some ((a.0, b.0) ∷ z.0, z.1)) (v, rest) gb (λ c ec gc.
+    let p1 = rdb-prefix bs a.0 a.1 (grind (ea)) in
+    let p2 = rdb-prefix a.1 b.0 b.1 (grind (eb)) in
+    let p3 = dpairs-prefix n b.1 c.0 c.1 (grind (ec)) in
+    let cr : c.1 ≡ rest = grind (gc) in
+    let cv : (a.0, b.0) ∷ c.0 ≡ v = grind (gc) in
+    let A = p1.0 in let B = p2.0 in let C = p3.0 in
+    (A ++ (B ++ C),
+     p1.1 ∙ ap (λ q. A ++ q) (p2.1 ∙ ap (λ q. B ++ q) (p3.1 ∙ ap (λ q. C ++ q) cr)) ∙
+       ap (λ q. A ++ q) (sym (append_assoc B C rest)) ∙ sym (append_assoc A (B ++ C) rest),
+     λ r2.
+       let e0 : (A ++ (B ++ C)) ++ r2 ≡ A ++ (B ++ (C ++ r2)) =
+         append_assoc A (B ++ C) r2 ∙ ap (λ q. A ++ q) (append_assoc B C r2) in
+       let q1 : rdb (A ++ (B ++ (C ++ r2))) ≡ Some (a.0, B ++ (C ++ r2)) = p1.2 (B ++ (C ++ r2)) in
+       let q2 : rdb (B ++ (C ++ r2)) ≡ Some (b.0, C ++ r2) = p2.2 (C ++ r2) in
+       let q3 : dpairs n (C ++ r2) ≡ Some (c.0, r2) = p3.2 r2 in
+       let s1 : dpairs (suc n) (A ++ (B ++ (C ++ r2))) ≡ Some ((a.0, b.0) ∷ c.0, r2) =
+         ap (λ o. ocase o None (λ x. ocase (rdb x.1) None (λ y. ocase (dpairs n y.1) None (λ z. Some ((x.0, y.0) ∷ z.0, z.1))))) q1 ∙
+         ap (λ o. ocase o None (λ y. ocase (dpairs n y.1) None (λ z. Some ((a.0, y.0) ∷ z.0, z.1)))) q2 ∙
+         ap (λ o. ocase o None (λ z. Some ((a.0, b.0) ∷ z.0, z.1))) q3 in
+       ap (λ q. dpairs (suc n) q) e0 ∙ s1 ∙ ap (λ w. Some (w, r2)) cv))))
+
+pub dents-prefix : (n : ℕ) → Prefix (dents n)
+dents-prefix zero bs v rest h = ([], grind (h), λ r2. grind (h))
+dents-prefix (suc n) bs v rest h =
+  ocase-some (rdb bs) (λ x. ocase (rd 8 x.1) None (λ y. ocase (dents n y.1) None (λ z. Some ((x.0, y.0) ∷ z.0, z.1))))
+    (v, rest) h (λ a ea ga.
+  ocase-some (rd 8 a.1) (λ y. ocase (dents n y.1) None (λ z. Some ((a.0, y.0) ∷ z.0, z.1))) (v, rest) ga (λ b eb gb.
+  ocase-some (dents n b.1) (λ z. Some ((a.0, b.0) ∷ z.0, z.1)) (v, rest) gb (λ c ec gc.
+    let p1 = rdb-prefix bs a.0 a.1 (grind (ea)) in
+    let p2 = rd-prefix 8 a.1 b.0 b.1 (grind (eb)) in
+    let p3 = dents-prefix n b.1 c.0 c.1 (grind (ec)) in
+    let cr : c.1 ≡ rest = grind (gc) in
+    let cv : (a.0, b.0) ∷ c.0 ≡ v = grind (gc) in
+    let A = p1.0 in let B = p2.0 in let C = p3.0 in
+    (A ++ (B ++ C),
+     p1.1 ∙ ap (λ q. A ++ q) (p2.1 ∙ ap (λ q. B ++ q) (p3.1 ∙ ap (λ q. C ++ q) cr)) ∙
+       ap (λ q. A ++ q) (sym (append_assoc B C rest)) ∙ sym (append_assoc A (B ++ C) rest),
+     λ r2.
+       let e0 : (A ++ (B ++ C)) ++ r2 ≡ A ++ (B ++ (C ++ r2)) =
+         append_assoc A (B ++ C) r2 ∙ ap (λ q. A ++ q) (append_assoc B C r2) in
+       let q1 : rdb (A ++ (B ++ (C ++ r2))) ≡ Some (a.0, B ++ (C ++ r2)) = p1.2 (B ++ (C ++ r2)) in
+       let q2 : rd 8 (B ++ (C ++ r2)) ≡ Some (b.0, C ++ r2) = p2.2 (C ++ r2) in
+       let q3 : dents n (C ++ r2) ≡ Some (c.0, r2) = p3.2 r2 in
+       let s1 : dents (suc n) (A ++ (B ++ (C ++ r2))) ≡ Some ((a.0, b.0) ∷ c.0, r2) =
+         ap (λ o. ocase o None (λ x. ocase (rd 8 x.1) None (λ y. ocase (dents n y.1) None (λ z. Some ((x.0, y.0) ∷ z.0, z.1))))) q1 ∙
+         ap (λ o. ocase o None (λ y. ocase (dents n y.1) None (λ z. Some ((a.0, y.0) ∷ z.0, z.1)))) q2 ∙
+         ap (λ o. ocase o None (λ z. Some ((a.0, b.0) ∷ z.0, z.1))) q3 in
+       ap (λ q. dents (suc n) q) e0 ∙ s1 ∙ ap (λ w. Some (w, r2)) cv))))
+
+pub dpage-prefix : Prefix dpage
+dpage-prefix [] v rest h = absurd (grind (h))
+dpage-prefix (t ∷ bs) v rest h = bool-cases (eqb t 0)
+  (λ t0. let h0 : ocase {B = Option (Page × Bytes)} (rd 8 bs) None (λ x. ocase (dpairs x.0 x.1) None (λ y. Some (Leaf y.0, y.1))) ≡ Some (v, rest) =
+      grind (t0, h) in
+    ocase-some (rd 8 bs) (λ x. ocase (dpairs x.0 x.1) None (λ y. Some (Leaf y.0, y.1))) (v, rest) h0 (λ a ea ga.
+    ocase-some (dpairs a.0 a.1) (λ y. Some (Leaf y.0, y.1)) (v, rest) ga (λ b eb gb.
+      let p1 = rd-prefix 8 bs a.0 a.1 (grind (ea)) in
+      let p2 = dpairs-prefix a.0 a.1 b.0 b.1 (grind (eb)) in
+      (t ∷ (p1.0 ++ p2.0), grind (p1.1, p2.1, gb, append_assoc p1.0 p2.0 rest),
+       λ r2. let q1 = p1.2 (p2.0 ++ r2) in let q2 = p2.2 r2 in
+         grind (t0, q1, q2, gb, append_assoc p1.0 p2.0 r2)))))
+  (λ t0. bool-cases (eqb t 1)
+    (λ t1. let h1 : ocase {B = Option (Page × Bytes)} (rd 8 bs) None (λ x. ocase (dents x.0 x.1) None (λ y. Some (Branch y.0, y.1))) ≡ Some (v, rest) =
+        grind (t0, t1, h) in
+      ocase-some (rd 8 bs) (λ x. ocase (dents x.0 x.1) None (λ y. Some (Branch y.0, y.1))) (v, rest) h1 (λ a ea ga.
+      ocase-some (dents a.0 a.1) (λ y. Some (Branch y.0, y.1)) (v, rest) ga (λ b eb gb.
+        let p1 = rd-prefix 8 bs a.0 a.1 (grind (ea)) in
+        let p2 = dents-prefix a.0 a.1 b.0 b.1 (grind (eb)) in
+        (t ∷ (p1.0 ++ p2.0), grind (p1.1, p2.1, gb, append_assoc p1.0 p2.0 rest),
+         λ r2. let q1 = p1.2 (p2.0 ++ r2) in let q2 = p2.2 r2 in
+           grind (t0, t1, q1, q2, gb, append_assoc p1.0 p2.0 r2)))))
+    (λ t1. absurd (grind (t0, t1, h))))
+
+pub dpages-prefix : (n : ℕ) → Prefix (dpages n)
+dpages-prefix zero bs v rest h = ([], grind (h), λ r2. grind (h))
+dpages-prefix (suc n) bs v rest h =
+  ocase-some (dpage bs) (λ x. ocase (dpages n x.1) None (λ y. Some (x.0 ∷ y.0, y.1))) (v, rest) h (λ a ea ga.
+  ocase-some (dpages n a.1) (λ y. Some (a.0 ∷ y.0, y.1)) (v, rest) ga (λ b eb gb.
+    let p1 = dpage-prefix bs a.0 a.1 (grind (ea)) in
+    let p2 = dpages-prefix n a.1 b.0 b.1 (grind (eb)) in
+    (p1.0 ++ p2.0, grind (p1.1, p2.1, gb, append_assoc p1.0 p2.0 rest),
+     λ r2. let q1 = p1.2 (p2.0 ++ r2) in let q2 = p2.2 r2 in grind (q1, q2, gb, append_assoc p1.0 p2.0 r2))))
+
+-- What the encoders write, the decoders read back.
+
+pub rd-le : (k n : ℕ) (r : Bytes) → n < 256 ^ k → rd k (le k n ++ r) ≡ Some (n, r)
+rd-le zero n r lt = grind (lt)
+rd-le (suc k) n r lt =
+  let b : n / 256 < 256 ^ k = grind (lt) in
+  let ih : rd k (le k (n / 256) ++ r) ≡ Some (n / 256, r) = rd-le k (n / 256) r b in
+  let e : n % 256 + 256 * (n / 256) ≡ n = omega in
+  ap (λ o. ocase o None (λ x. Some (n % 256 + 256 * x.0, x.1))) ih ∙ ap (λ w. Some (w, r)) e
+
+pub rd-u64 : (n : ℕ) (r : Bytes) → n ≤ most → rd 8 (u64 n ++ r) ≡ Some (n, r)
+rd-u64 n r le = rd-le 8 n r (grind (le))
+
+pub rdb-encb : (s r : Bytes) → length s ≤ most → rdb (encb s ++ r) ≡ Some (s, r)
+rdb-encb s r le =
+  let e0 : encb s ++ r ≡ u64 (length s) ++ (s ++ r) = append_assoc (u64 (length s)) s r in
+  let q : rd 8 (u64 (length s) ++ (s ++ r)) ≡ Some (length s, s ++ r) = rd-u64 (length s) (s ++ r) le in
+  let c : leb (length s) (length (s ++ r)) ≡ true = grind (length-append s r) in
+  ap (λ w. rdb w) e0 ∙
+  ap (λ o. ocase o None (λ x. cond (leb x.0 (length x.1)) (Some (take x.0 x.1, drop x.0 x.1)) None)) q ∙
+  grind (c, take-app-exact s r, drop-app-exact s r)
+
+pub dpairs-enc : (m : Map) (r : Bytes) → fitpairs m ≡ true → dpairs (length m) (encpairs m ++ r) ≡ Some (m, r)
+dpairs-enc [] r f = refl
+dpairs-enc (p ∷ ps) r f =
+  let A = encb p.0 in let B = encb p.1 in let C = encpairs ps in
+  let e0 : (A ++ (B ++ C)) ++ r ≡ A ++ (B ++ (C ++ r)) = append_assoc A (B ++ C) r ∙ ap (λ q. A ++ q) (append_assoc B C r) in
+  let q1 : rdb (A ++ (B ++ (C ++ r))) ≡ Some (p.0, B ++ (C ++ r)) = rdb-encb p.0 (B ++ (C ++ r)) (grind (f)) in
+  let q2 : rdb (B ++ (C ++ r)) ≡ Some (p.1, C ++ r) = rdb-encb p.1 (C ++ r) (grind (f)) in
+  let q3 : dpairs (length ps) (C ++ r) ≡ Some (ps, r) = dpairs-enc ps r (grind (f)) in
+  let lp : length (p ∷ ps) ≡ suc (length ps) = grind in
+  let u : encpairs (p ∷ ps) ≡ A ++ (B ++ C) = grind (append_assoc A B C) in
+  ap (λ w. dpairs (length (p ∷ ps)) (w ++ r)) u ∙
+  ap (λ k. dpairs k ((A ++ (B ++ C)) ++ r)) lp ∙
+  ap (λ w. dpairs (suc (length ps)) w) e0 ∙
+  ap (λ o. ocase o None (λ x. ocase (rdb x.1) None (λ y. ocase (dpairs (length ps) y.1) None (λ z. Some ((x.0, y.0) ∷ z.0, z.1))))) q1 ∙
+  ap (λ o. ocase o None (λ y. ocase (dpairs (length ps) y.1) None (λ z. Some ((p.0, y.0) ∷ z.0, z.1)))) q2 ∙
+  ap (λ o. ocase o None (λ z. Some ((p.0, p.1) ∷ z.0, z.1))) q3
+
+pub dents-enc : (es : Entries) (r : Bytes) → fitents es ≡ true → dents (length es) (encents es ++ r) ≡ Some (es, r)
+dents-enc [] r f = refl
+dents-enc (e ∷ es) r f =
+  let A = encb e.0 in let B = u64 e.1 in let C = encents es in
+  let e0 : (A ++ (B ++ C)) ++ r ≡ A ++ (B ++ (C ++ r)) = append_assoc A (B ++ C) r ∙ ap (λ q. A ++ q) (append_assoc B C r) in
+  let q1 : rdb (A ++ (B ++ (C ++ r))) ≡ Some (e.0, B ++ (C ++ r)) = rdb-encb e.0 (B ++ (C ++ r)) (grind (f)) in
+  let q2 : rd 8 (B ++ (C ++ r)) ≡ Some (e.1, C ++ r) = rd-u64 e.1 (C ++ r) (grind (f)) in
+  let q3 : dents (length es) (C ++ r) ≡ Some (es, r) = dents-enc es r (grind (f)) in
+  let lp : length (e ∷ es) ≡ suc (length es) = grind in
+  let u : encents (e ∷ es) ≡ A ++ (B ++ C) = grind (append_assoc A B C) in
+  ap (λ w. dents (length (e ∷ es)) (w ++ r)) u ∙
+  ap (λ k. dents k ((A ++ (B ++ C)) ++ r)) lp ∙
+  ap (λ w. dents (suc (length es)) w) e0 ∙
+  ap (λ o. ocase o None (λ x. ocase (rd 8 x.1) None (λ y. ocase (dents (length es) y.1) None (λ z. Some ((x.0, y.0) ∷ z.0, z.1))))) q1 ∙
+  ap (λ o. ocase o None (λ y. ocase (dents (length es) y.1) None (λ z. Some ((e.0, y.0) ∷ z.0, z.1)))) q2 ∙
+  ap (λ o. ocase o None (λ z. Some ((e.0, e.1) ∷ z.0, z.1))) q3
+
+pub dpage-enc : (p : Page) (r : Bytes) → fits p ≡ true → dpage (encp p ++ r) ≡ Some (p, r)
+dpage-enc (Leaf m) r f =
+  let e0 : (u64 (length m) ++ encpairs m) ++ r ≡ u64 (length m) ++ (encpairs m ++ r) =
+    append_assoc (u64 (length m)) (encpairs m) r in
+  let q1 : rd 8 (u64 (length m) ++ (encpairs m ++ r)) ≡ Some (length m, encpairs m ++ r) =
+    rd-u64 (length m) (encpairs m ++ r) (grind (f)) in
+  let q2 : dpairs (length m) (encpairs m ++ r) ≡ Some (m, r) = dpairs-enc m r (grind (f)) in
+  let s : dpage (0 ∷ (u64 (length m) ++ (encpairs m ++ r))) ≡ Some (Leaf m, r) =
+    ap (λ o. ocase {B = Option (Page × Bytes)} o None (λ x. ocase (dpairs x.0 x.1) None (λ y. Some (Leaf y.0, y.1)))) q1 ∙
+    ap (λ o. ocase {B = Option (Page × Bytes)} o None (λ y. Some (Leaf y.0, y.1))) q2 in
+  ap (λ w. dpage (0 ∷ w)) e0 ∙ s
+dpage-enc (Branch es) r f =
+  let e0 : (u64 (length es) ++ encents es) ++ r ≡ u64 (length es) ++ (encents es ++ r) =
+    append_assoc (u64 (length es)) (encents es) r in
+  let q1 : rd 8 (u64 (length es) ++ (encents es ++ r)) ≡ Some (length es, encents es ++ r) =
+    rd-u64 (length es) (encents es ++ r) (grind (f)) in
+  let q2 : dents (length es) (encents es ++ r) ≡ Some (es, r) = dents-enc es r (grind (f)) in
+  let s : dpage (1 ∷ (u64 (length es) ++ (encents es ++ r))) ≡ Some (Branch es, r) =
+    ap (λ o. ocase {B = Option (Page × Bytes)} o None (λ x. ocase (dents x.0 x.1) None (λ y. Some (Branch y.0, y.1)))) q1 ∙
+    ap (λ o. ocase {B = Option (Page × Bytes)} o None (λ y. Some (Branch y.0, y.1))) q2 in
+  ap (λ w. dpage (1 ∷ w)) e0 ∙ s
+
+pub dpages-enc : (ps : Pages) (r : Bytes) → fitall ps ≡ true → dpages (length ps) (encpages ps ++ r) ≡ Some (ps, r)
+dpages-enc [] r f = refl
+dpages-enc (p ∷ ps) r f =
+  let e0 : (encp p ++ encpages ps) ++ r ≡ encp p ++ (encpages ps ++ r) = append_assoc (encp p) (encpages ps) r in
+  let q1 : dpage (encp p ++ (encpages ps ++ r)) ≡ Some (p, encpages ps ++ r) = dpage-enc p (encpages ps ++ r) (grind (f)) in
+  let q2 : dpages (length ps) (encpages ps ++ r) ≡ Some (ps, r) = dpages-enc ps r (grind (f)) in
+  let lp : length (p ∷ ps) ≡ suc (length ps) = grind in
+  let u : encpages (p ∷ ps) ≡ encp p ++ encpages ps = grind in
+  ap (λ w. dpages (length (p ∷ ps)) (w ++ r)) u ∙
+  ap (λ k. dpages k ((encp p ++ encpages ps) ++ r)) lp ∙
+  ap (λ w. dpages (suc (length ps)) w) e0 ∙
+  ap (λ o. ocase o None (λ x. ocase (dpages (length ps) x.1) None (λ y. Some (x.0 ∷ y.0, y.1)))) q1 ∙
+  ap (λ o. ocase o None (λ y. Some (p ∷ y.0, y.1))) q2
+
+-- Pages read one run after another.
+pub dpages-join : (a b : ℕ) (bs mid rest : Bytes) (x y : Pages) → dpages a bs ≡ Some (x, mid) →
+  dpages b mid ≡ Some (y, rest) → dpages (a + b) bs ≡ Some (x ++ y, rest)
+dpages-join zero b bs mid rest x y h g =
+  let e1 : x ≡ [] = grind (h) in let e2 : mid ≡ bs = grind (h) in grind (e1, e2, g)
+dpages-join (suc a) b bs mid rest x y h g =
+  ocase-some (dpage bs) (λ x2. ocase (dpages a x2.1) None (λ y2. Some (x2.0 ∷ y2.0, y2.1))) (x, mid) h (λ p ep gp.
+  ocase-some (dpages a p.1) (λ y2. Some (p.0 ∷ y2.0, y2.1)) (x, mid) gp (λ q eq gq.
+    let ih : dpages (a + b) p.1 ≡ Some (q.0 ++ y, rest) = dpages-join a b p.1 mid rest q.0 y (grind (eq, gq)) g in
+    let ex : x ≡ p.0 ∷ q.0 = grind (gq) in
+    let n : suc a + b ≡ suc (a + b) = omega in
+    ap (λ k. dpages k bs) n ∙
+    ap (λ o. ocase o None (λ x2. ocase (dpages (a + b) x2.1) None (λ y2. Some (x2.0 ∷ y2.0, y2.1)))) ep ∙
+    ap (λ o. ocase o None (λ y2. Some (p.0 ∷ y2.0, y2.1))) ih ∙ grind (ex)))

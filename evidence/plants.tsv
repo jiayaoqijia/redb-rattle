@@ -1,0 +1,27 @@
+change	function	checked with --only	result	counted	the history crash test, built without proofs
+open always errs (match None instead of open_bytes)	Database::open	impl-Database-S-open	refused, contract goal	counts	
+create: a new store at transaction 2	Database::create	impl-Database-S-create	refused, contract goal	counts	
+begin_write: forgets the old pages (base 0)	Database::begin_write	impl-Database-S-3	refused, contract goal	counts	
+open_table: marks no table	WriteTransaction::open_table	impl-WriteTransaction-S-open_table	refused, a fact of the proof missing	not counted	
+open_table: marks the table with its name	WriteTransaction::open_table	impl-WriteTransaction-S-open_table	refused, a fact of the proof missing	not counted	
+open_table: marks a table only when it is there	WriteTransaction::open_table	impl-WriteTransaction-S-open_table	refused, a fact of the proof missing	not counted	
+table_mark, of both open_table: the mark is the prefix	table_mark	table_mark	refused, contract goal	counts	
+insert: stores the key as the value	WriteTransaction::insert	impl-WriteTransaction-S-insert	refused, contract goal	counts	
+remove: stores an empty value	WriteTransaction::remove	impl-WriteTransaction-S-remove	refused, contract goal	counts	
+get: looks up the key without its table	get, of both transactions	table_get	refused, contract goal	counts	
+range: ignores its end	range, of both transactions	table_range	refused, contract goal	counts	
+commit: skips a transaction number	WriteTransaction::commit	impl-WriteTransaction-S-commit	refused, contract goal	counts	
+abort: keeps the new pages	WriteTransaction::abort	impl-WriteTransaction-S-abort	refused, contract goal	counts	
+read open_table: the answer turned round	ReadTransaction::open_table	impl-ReadTransaction-a-S-open_table	refused, a fact of the proof missing	not counted	
+read open_table: looks up the name, not its mark	ReadTransaction::open_table	impl-ReadTransaction-a-S-open_table	refused, a fact of the proof missing	not counted	
+read open_table: Corrupted for a missing table	ReadTransaction::open_table	impl-ReadTransaction-a-S-open_table	refused, contract goal	counts	
+open: takes a root past the pages	open_bytes, of Database::open	open_bytes	refused, contract goal	counts	
+open: takes a slot whose checksum fails	read_slot, of Database::open	read_slot	refused, contract goal	counts	
+commit: no sync between the pages and the slot (commit_events, its contract restated)	WriteTransaction::commit	impl-WriteTransaction-S-commit	refused, the goals of commit left unproved	counts	13,354 images of 300 cases fail
+commit: no sync after the slot (commit_events, its contract restated)	WriteTransaction::commit	impl-WriteTransaction-S-commit	refused, the goals of commit left unproved	counts	12,311 images of 300 cases fail
+commit: the slot written before the pages (commit_events, its contract restated)	WriteTransaction::commit	impl-WriteTransaction-S-commit	refused, the goals of commit left unproved	counts	15,414 images of 300 cases fail
+commit: the new slot written over the slot in use (8 + 32 * slot)	WriteTransaction::commit	impl-WriteTransaction-S-commit	refused, the goals of commit left unproved	counts	960 images of 300 cases fail, and 6,048 of the cuts
+create: writes a new store over any bytes (starts_with(&bytes, &bytes))	Database::create	impl-Database-S-create	refused, contract goal	counts	
+twin: insert reads the old value after making the key	WriteTransaction::insert	impl-WriteTransaction-S-insert	accepted	harmless, as it should	
+twin: read open_table takes the name's length first	ReadTransaction::open_table	impl-ReadTransaction-a-S-open_table	accepted	harmless, as it should	
+twin: commit_events with the same four events, its contract restated as a list	WriteTransaction::commit	impl-WriteTransaction-S-commit	accepted	harmless, as it should	

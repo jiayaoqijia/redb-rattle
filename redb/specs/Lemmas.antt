@@ -1,0 +1,18 @@
+-- Copyright 2026 The redb-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Theorems that other crates can import, as Rattle.redb.specs.Lemmas.NAME.
+-- Keys in order, and what a write does to the pairs of a table.
+pub mod Order
+-- What the tree holds, and that a write of one key changes just that key in it.
+pub mod Tree
+-- A write of one key, by insert or remove, changes just that key in what the store holds.
+pub mod Write
+-- The decoders read back what the encoders write, and look only at the bytes they take.
+pub mod Codec
+-- Whatever part of a commit reaches the file before a crash, the file holds the old state or the new one.
+pub mod Crash
+-- Tables: a lookup in a table is a lookup of its prefixed key in the store; a write keeps the old pages.
+pub mod Store
+-- Histories of a storage: what reads see after events, and that a history that ends with a sync is settled.
+pub mod Events

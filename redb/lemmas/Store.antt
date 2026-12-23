@@ -1,0 +1,89 @@
+-- Copyright 2026 The redb-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Tables, and what a write keeps of the old pages. A table holds the store's pairs whose key starts with its prefix,
+-- with that prefix taken off, so a lookup in a table is a lookup of the prefixed key in the store.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌-◌,
+    ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, take, drop, refl
+from native.List use get_elem?, length-append, length-drop, length-take, take-append-drop
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌, subst
+from Rattle.redb.types use Page, Leaf, Branch
+from Rattle.redb.specs use Bytes, Map, same, get, put, del, change, Pages, write, edit, content, tview, tpre, tmark,
+    encb, mapof, opened, fresh, fresh_state
+from Rattle.redb.specs.Lemmas.Order use bool-cases, same-refl, same-eq, same-sym
+from Rattle.redb.specs.Lemmas.Tree use ext, ext-app, ext-trans
+from Rattle.redb.specs.Lemmas.Write use edit-ext
+
+-- A prefix that two keys share changes nothing in whether they are the same.
+pub same-app : (p a b : Bytes) → same (p ++ a) (p ++ b) ≡ same a b
+same-app [] a b = refl
+same-app (x ∷ p) a b = grind (same-app p a b)
+
+pub take-app : (p a : Bytes) → take (length p) (p ++ a) ≡ p
+take-app [] a = grind
+take-app (x ∷ p) a = grind (take-app p a)
+
+pub drop-app : (p a : Bytes) → drop (length p) (p ++ a) ≡ a
+drop-app [] a = grind
+drop-app (x ∷ p) a = grind (drop-app p a)
+
+-- A key that starts with `p` is the same as `p ++ k` just if what follows `p` is `k`.
+pub same-pre : (p a k : Bytes) → same (take (length p) a) p ≡ true → same (drop (length p) a) k ≡ same a (p ++ k)
+same-pre p a k h =
+  let e : take (length p) a ≡ p = same-eq _ _ h in
+  let s : a ≡ p ++ drop (length p) a = sym (take-append-drop (length p) a) ∙ ap (λ q. q ++ drop (length p) a) e in
+  sym (ap (λ q. same q (p ++ k)) s ∙ same-app p (drop (length p) a) k)
+
+-- A key that does not start with `p` is not `p ++ k`.
+pub same-not-pre : (p a k : Bytes) → same (take (length p) a) p ≡ false → same a (p ++ k) ≡ false
+same-not-pre p a k h = bool-cases {A = same a (p ++ k) ≡ false} (same a (p ++ k))
+  (λ t. let e : a ≡ p ++ k = same-eq _ _ t in
+    let w : same (take (length p) (p ++ k)) p ≡ false = subst (λ q. same (take (length p) q) p ≡ false) e h in
+    absurd (grind (w, take-app p k, same-refl p)))
+  (λ f. f)
+
+-- A lookup in a table is a lookup of the prefixed key in the store, for every key.
+pub tview-get : (p : Bytes) (m : Map) (k : Bytes) → get (tview p m) k ≡ get m (p ++ k)
+tview-get p [] k = refl
+tview-get p (x ∷ m) k = bool-cases {A = get (tview p (x ∷ m)) k ≡ get (x ∷ m) (p ++ k)} (same (take (length p) x.0) p)
+  (λ t. grind (t, same-pre p x.0 k t, tview-get p m k))
+  (λ f. grind (f, same-not-pre p x.0 k f, tview-get p m k))
+
+-- The pages before `n` stay as they were.
+pub ext-take : (a b : Pages) (n : ℕ) → ext a b → n ≤ length a → take n b ≡ take n a
+ext-take a b zero x le = grind
+ext-take [] b (suc n) x le = absurd (grind (le))
+ext-take (p ∷ a) [] (suc n) x le = absurd (grind (x.0))
+ext-take (p ∷ a) (q ∷ b) (suc n) x le =
+  let e : Some q ≡ Some p = x.1 0 (grind) in
+  let x2 : ext a b = (grind (x.0), λ j lt. x.1 (suc j) (grind (lt))) in
+  grind (e, ext-take a b n x2 (grind (le)))
+
+-- A write only adds pages.
+pub write-ext : (pg : Pages) (r : ℕ) (k : Bytes) (u : Option Bytes) → ext pg (write pg r k u).0
+write-ext pg r k u =
+  let e = edit pg (suc r) r k u in
+  let x1 : ext pg e.0 = edit-ext pg (suc r) r k u in
+  let x2 : ext e.0 (write pg r k u).0 = bool-cases (eqb (length e.1) 1)
+    (λ c. let w : (write pg r k u).0 ≡ e.0 = grind (c) in subst (λ q. ext e.0 q) (sym w) (grind, λ j lt. refl))
+    (λ c. grind (c, ext-app e.0 [ Branch e.1 ])) in
+  ext-trans pg e.0 _ x1 x2
+
+-- What a store holds is its content, when it has one.
+pub mapof-some : (pg : Pages) (r : ℕ) (m : Map) → content pg r ≡ Some m → mapof pg r ≡ m
+mapof-some pg r m h = grind (h)
+
+-- A new store opens to its state, which holds nothing.
+pub opened-fresh : opened fresh ≡ Some fresh_state
+opened-fresh = refl
+
+pub ocase-cases : {A R : Type 0} (o : Option A) → (o ≡ None → R) → ((a : A) → o ≡ Some a → R) → R
+ocase-cases None n s = n refl
+ocase-cases (Some a) n s = s a refl
+
+pub content-some : (pg : Pages) (r : ℕ) → content pg r ≢ None → content pg r ≡ Some (mapof pg r)
+content-some pg r h = ocase-cases (content pg r) (λ z. absurd (h z)) (λ m e. e ∙ ap (λ q. Some q) (sym (mapof-some pg r m e)))

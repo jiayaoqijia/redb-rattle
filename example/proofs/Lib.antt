@@ -1,0 +1,35 @@
+-- Copyright 2026 The redb-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.redb.contracts use Table-read-Hidden, WriteTransaction-read-Hidden, WriteTransaction-kept_invariants-Hidden
+from Rattle.example.crate.needs use put_back-returns-clause-back-goal, put_back-returns-clause-others-goal
+from RattleGenerated.Prelude use Bool, List, Option, Some, cond, false, true, ℕ, ◌≡◌, ◌++◌
+from std.Path use refl, ap, sym, ◌∙◌
+from Rattle.redb.specs use same, get, put, tview, tpre
+from Rattle.redb.specs.Lemmas.Order use get-put, same-refl
+from Rattle.redb.specs.Lemmas.Store use tview-get, same-app
+pub ruleset default_tactic = (auto)
+
+-- A key of a table reads back what was just put there, and every other key keeps its value: from the library's
+-- theorems, for any map the store holds.
+pub put-back : (p k v : List ℕ) (m : _) → get (tview p (put m (p ++ k) v)) k ≡ Some v
+put-back p k v m = tview-get p (put m (p ++ k) v) k ∙ get-put m (p ++ k) v (p ++ k) ∙ grind (same-refl (p ++ k))
+
+pub put-other : (p k v j : List ℕ) (m : _) → same j k ≡ false → get (tview p (put m (p ++ k) v)) j ≡ get (tview p m) j
+put-other p k v j m ne =
+  tview-get p (put m (p ++ k) v) j ∙ get-put m (p ++ k) v (p ++ j) ∙ grind (same-app p j k, ne) ∙ sym (tview-get p m j)
+
+pub put_back-returns-clause-back {𝓁} : ⦃the-Table-read : Table-read-Hidden {𝓁}⦄ ⦃the-WriteTransaction-read : WriteTransaction-read-Hidden {𝓁}⦄ ⦃the-WriteTransaction-kept_invariants : WriteTransaction-kept_invariants-Hidden {𝓁}⦄ → put_back-returns-clause-back-goal {𝓁}
+put_back-returns-clause-back _ known =
+  let i = known.insert.ensures.value in
+  known.get.ensures.value ∙ ap (λ m. get (tview (tpre known.args.t.now) m) known.args.k.now) i.1 ∙
+    put-back (tpre known.args.t.now) known.args.k.now known.args.v.now known.args.tx.old.2
+
+pub put_back-returns-clause-others {𝓁} : ⦃the-Table-read : Table-read-Hidden {𝓁}⦄ ⦃the-WriteTransaction-read : WriteTransaction-read-Hidden {𝓁}⦄ ⦃the-WriteTransaction-kept_invariants : WriteTransaction-kept_invariants-Hidden {𝓁}⦄ → put_back-returns-clause-others-goal {𝓁}
+put_back-returns-clause-others _ known j ne =
+  let i = known.insert.ensures.value in
+  ap (λ x. get (tview (tpre known.args.t.now) x.2) j) known.end-tx ∙
+    ap (λ m. get (tview (tpre known.args.t.now) m) j) i.1 ∙
+    put-other (tpre known.args.t.now) known.args.k.now known.args.v.now j known.args.tx.old.2 ne

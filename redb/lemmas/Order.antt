@@ -1,0 +1,388 @@
+-- Copyright 2026 The redb-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Keys are in a strict total order, and `change`, the write of one key, does to a sorted map what it should, pointwise
+-- for every key.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌-◌,
+    ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, take, drop, refl
+from std.Path use ap, sym, ◌∙◌
+from Rattle.redb.specs use Bytes, Map, before, same, above, sorted, get, put, del, under, within, range, bounded,
+    change, first
+
+pub bool-cases : {A : Type 0} (b : Bool) → (b ≡ true → A) → (b ≡ false → A) → A
+bool-cases true t f = t refl
+bool-cases false t f = f refl
+
+-- The order of keys.
+
+pub same-refl : (a : Bytes) → same a a ≡ true
+same-refl [] = refl
+same-refl (x ∷ xs) = grind (same-refl xs)
+
+pub same-eq : (a b : Bytes) → same a b ≡ true → a ≡ b
+same-eq [] [] h = refl
+same-eq [] (y ∷ ys) h = grind (h)
+same-eq (x ∷ xs) [] h = grind (h)
+same-eq (x ∷ xs) (y ∷ ys) h =
+  let hx : eqb x y ≡ true = grind (h) in
+  let hs : same xs ys ≡ true = grind (h) in
+  let e : x ≡ y = grind (hx) in
+  grind (e, same-eq xs ys hs)
+
+pub same-sym : (a b : Bytes) → same a b ≡ same b a
+same-sym [] [] = refl
+same-sym [] (y ∷ ys) = refl
+same-sym (x ∷ xs) [] = refl
+same-sym (x ∷ xs) (y ∷ ys) = grind (same-sym xs ys)
+
+pub before-irrefl : (a : Bytes) → before a a ≡ false
+before-irrefl [] = refl
+before-irrefl (x ∷ xs) = grind (before-irrefl xs)
+
+pub before-trans : (a b c : Bytes) → before a b ≡ true → before b c ≡ true → before a c ≡ true
+before-trans [] [] c h1 h2 = grind (h1)
+before-trans [] (y ∷ ys) [] h1 h2 = grind (h2)
+before-trans [] (y ∷ ys) (z ∷ zs) h1 h2 = refl
+before-trans (x ∷ xs) [] c h1 h2 = grind (h1)
+before-trans (x ∷ xs) (y ∷ ys) [] h1 h2 = grind (h2)
+before-trans (x ∷ xs) (y ∷ ys) (z ∷ zs) h1 h2 =
+  bool-cases (ltb x y)
+    (λ a. bool-cases (ltb y z) (λ b. grind (a, b)) (λ b. grind (a, b, h2)))
+    (λ a. let ex : eqb x y ≡ true = grind (a, h1) in
+          let bs : before xs ys ≡ true = grind (a, h1) in
+          bool-cases (ltb y z) (λ b. grind (ex, b))
+            (λ b. let ey : eqb y z ≡ true = grind (b, h2) in
+                  let cs : before ys zs ≡ true = grind (b, h2) in
+                  grind (ex, ey, before-trans xs ys zs bs cs)))
+
+pub before-total : (a b : Bytes) → before a b ≡ false → same a b ≡ false → before b a ≡ true
+before-total [] [] h1 h2 = grind (h2)
+before-total [] (y ∷ ys) h1 h2 = grind (h1)
+before-total (x ∷ xs) [] h1 h2 = refl
+before-total (x ∷ xs) (y ∷ ys) h1 h2 =
+  bool-cases (eqb x y)
+    (λ e. let b1 : before xs ys ≡ false = grind (e, h1) in
+          let b2 : same xs ys ≡ false = grind (e, h2) in
+          grind (e, before-total xs ys b1 b2))
+    (λ e. grind (e, h1))
+
+pub before-asym : (a b : Bytes) → before a b ≡ true → before b a ≡ false
+before-asym a b h = bool-cases (before b a) (λ g. grind (before-irrefl a, before-trans a b a h g)) (λ g. g)
+
+pub before-not-same : (a b : Bytes) → before a b ≡ true → same a b ≡ false
+before-not-same a b h = bool-cases (same a b) (λ g. grind (h, same-eq a b g, before-irrefl b)) (λ g. g)
+
+-- `a < b` and `not (c < b)` give `a < c`; `not (b < a)` and `b < c` give `a < c`.
+pub before-not-before : (a b c : Bytes) → before a b ≡ true → before c b ≡ false → before a c ≡ true
+before-not-before a b c h g =
+  bool-cases (same c b)
+    (λ s. grind (h, same-eq c b s))
+    (λ s. before-trans a b c h (before-total c b g s))
+
+pub not-before-before : (a b c : Bytes) → before b a ≡ false → before b c ≡ true → before a c ≡ true
+not-before-before a b c g h =
+  bool-cases (same b a)
+    (λ s. grind (h, same-eq b a s))
+    (λ s. before-trans a b c (before-total b a g s) h)
+
+-- Pairs before and after a key.
+
+pub above-get : (k : Bytes) (m : Map) → above k m ≡ true → get m k ≡ None
+above-get k [] h = refl
+above-get k (p ∷ ps) h =
+  let b : before k p.0 ≡ true = grind (h) in
+  let s : same p.0 k ≡ false = grind (same-sym p.0 k, before-not-same k p.0 b) in
+  grind (s, above-get k ps (grind (h)))
+
+pub above-trans : (a b : Bytes) (m : Map) → before a b ≡ true → above b m ≡ true → above a m ≡ true
+above-trans a b [] h g = refl
+above-trans a b (p ∷ ps) h g = grind (g, before-trans a b p.0 h (grind (g)), above-trans a b ps h (grind (g)))
+
+pub above-app : (x : Bytes) (a b : Map) → above x (a ++ b) ≡ (above x a && above x b)
+above-app x [] b = refl
+above-app x (p ∷ ps) b = grind (above-app x ps b)
+
+pub above-put : (x k v : Bytes) (m : Map) → above x m ≡ true → before x k ≡ true → above x (put m k v) ≡ true
+above-put x k v [] h b = grind (b)
+above-put x k v (p ∷ ps) h b =
+  bool-cases (same p.0 k)
+    (λ s. grind (s, b, h))
+    (λ s. bool-cases (before k p.0)
+      (λ c. grind (s, c, b, h))
+      (λ c. grind (s, c, h, above-put x k v ps (grind (h)) b)))
+
+pub above-del : (x k : Bytes) (m : Map) → above x m ≡ true → above x (del m k) ≡ true
+above-del x k [] h = refl
+above-del x k (p ∷ ps) h =
+  bool-cases (same p.0 k) (λ s. grind (s, h)) (λ s. grind (s, h, above-del x k ps (grind (h))))
+
+pub del-above : (k : Bytes) (m : Map) → above k m ≡ true → del m k ≡ m
+del-above k [] h = refl
+del-above k (p ∷ ps) h =
+  let s : same p.0 k ≡ false = grind (same-sym p.0 k, before-not-same k p.0 (grind (h))) in
+  grind (s, del-above k ps (grind (h)))
+
+-- A write of `k` changes what `k` maps to, and nothing else.
+
+pub get-put : (m : Map) (k v k' : Bytes) → get (put m k v) k' ≡ cond (same k' k) (Some v) (get m k')
+get-put [] k v k' = grind (same-sym k k')
+get-put (p ∷ ps) k v k' =
+  bool-cases (same p.0 k)
+    (λ s. let e : p.0 ≡ k = same-eq p.0 k s in
+          grind (s, e, same-sym k k', same-sym p.0 k'))
+    (λ s. bool-cases (before k p.0)
+      (λ c. grind (s, c, same-sym k k'))
+      (λ c. bool-cases (same k' k)
+        (λ t. let e : k' ≡ k = same-eq k' k t in grind (s, c, t, e, same-sym p.0 k, get-put ps k v k'))
+        (λ t. grind (s, c, t, get-put ps k v k'))))
+
+pub get-del : (m : Map) (k k' : Bytes) → sorted m ≡ true → get (del m k) k' ≡ cond (same k' k) None (get m k')
+get-del [] k k' h = grind
+get-del (p ∷ ps) k k' h =
+  bool-cases (same p.0 k)
+    (λ s. let e : p.0 ≡ k = same-eq p.0 k s in
+          bool-cases (same k' k)
+            (λ t. let e2 : k' ≡ k = same-eq k' k t in
+                  grind (s, t, e, e2, above-get p.0 ps (grind (h))))
+            (λ t. grind (s, t, e, same-sym k k')))
+    (λ s. bool-cases (same k' k)
+      (λ t. let e2 : k' ≡ k = same-eq k' k t in grind (s, t, e2, same-sym p.0 k, get-del ps k k' (grind (h))))
+      (λ t. grind (s, t, get-del ps k k' (grind (h)))))
+
+pub get-change : (m : Map) (k k' : Bytes) (u : Option Bytes) → sorted m ≡ true →
+  get (change m k u) k' ≡ cond (same k' k) u (get m k')
+get-change m k k' None h = get-del m k k' h
+get-change m k k' (Some v) h = get-put m k v k'
+
+pub sorted-put : (m : Map) (k v : Bytes) → sorted m ≡ true → sorted (put m k v) ≡ true
+sorted-put [] k v h = refl
+sorted-put (p ∷ ps) k v h =
+  bool-cases (same p.0 k)
+    (λ s. let e : p.0 ≡ k = same-eq p.0 k s in grind (s, e, h))
+    (λ s. bool-cases (before k p.0)
+      (λ c. grind (s, c, h, above-trans k p.0 ps c (grind (h))))
+      (λ c. let b : before p.0 k ≡ true = before-total k p.0 c (grind (s, same-sym k p.0)) in
+            grind (s, c, h, above-put p.0 k v ps (grind (h)) b, sorted-put ps k v (grind (h)))))
+
+pub sorted-del : (m : Map) (k : Bytes) → sorted m ≡ true → sorted (del m k) ≡ true
+sorted-del [] k h = refl
+sorted-del (p ∷ ps) k h =
+  bool-cases (same p.0 k) (λ s. grind (s, h))
+    (λ s. grind (s, h, above-del p.0 k ps (grind (h)), sorted-del ps k (grind (h))))
+
+pub sorted-change : (m : Map) (k : Bytes) (u : Option Bytes) → sorted m ≡ true → sorted (change m k u) ≡ true
+sorted-change m k None h = sorted-del m k h
+sorted-change m k (Some v) h = sorted-put m k v h
+
+pub bounded-put : (lo : Bytes) (hi : Option Bytes) (m : Map) (k v : Bytes) → bounded lo hi m ≡ true →
+  within lo hi k ≡ true → bounded lo hi (put m k v) ≡ true
+bounded-put lo hi [] k v h w = grind (w)
+bounded-put lo hi (p ∷ ps) k v h w =
+  bool-cases (same p.0 k) (λ s. grind (s, h, w))
+    (λ s. bool-cases (before k p.0) (λ c. grind (s, c, h, w))
+      (λ c. grind (s, c, h, bounded-put lo hi ps k v (grind (h)) w)))
+
+pub bounded-del : (lo : Bytes) (hi : Option Bytes) (m : Map) (k : Bytes) → bounded lo hi m ≡ true →
+  bounded lo hi (del m k) ≡ true
+bounded-del lo hi [] k h = refl
+bounded-del lo hi (p ∷ ps) k h =
+  bool-cases (same p.0 k) (λ s. grind (s, h)) (λ s. grind (s, h, bounded-del lo hi ps k (grind (h))))
+
+pub bounded-change : (lo : Bytes) (hi : Option Bytes) (m : Map) (k : Bytes) (u : Option Bytes) →
+  bounded lo hi m ≡ true → within lo hi k ≡ true → bounded lo hi (change m k u) ≡ true
+bounded-change lo hi m k None h w = bounded-del lo hi m k h
+bounded-change lo hi m k (Some v) h w = bounded-put lo hi m k v h w
+
+-- A write into one part of a map, when the key is past the part before it and before the part after it.
+
+pub change-left : (a b : Map) (k : Bytes) (u : Option Bytes) → bounded [] (Some k) a ≡ true →
+  change (a ++ b) k u ≡ a ++ change b k u
+change-left [] b k u h = refl
+change-left (p ∷ ps) b k None h =
+  let lt : before p.0 k ≡ true = grind (h) in
+  let s : same p.0 k ≡ false = before-not-same p.0 k lt in
+  grind (s, change-left ps b k None (grind (h)))
+change-left (p ∷ ps) b k (Some v) h =
+  let lt : before p.0 k ≡ true = grind (h) in
+  let s : same p.0 k ≡ false = before-not-same p.0 k lt in
+  let c : before k p.0 ≡ false = before-asym p.0 k lt in
+  grind (s, c, change-left ps b k (Some v) (grind (h)))
+
+pub change-right : (a b : Map) (k : Bytes) (u : Option Bytes) → above k b ≡ true →
+  change (a ++ b) k u ≡ change a k u ++ b
+change-right [] b k None h = del-above k b h
+change-right [] [] k (Some v) h = refl
+change-right [] (q ∷ qs) k (Some v) h =
+  let lt : before k q.0 ≡ true = grind (h) in
+  let s : same q.0 k ≡ false = grind (same-sym q.0 k, before-not-same k q.0 lt) in
+  grind (s, lt)
+change-right (p ∷ ps) b k None h =
+  bool-cases (same p.0 k) (λ s. grind (s)) (λ s. grind (s, change-right ps b k None h))
+change-right (p ∷ ps) b k (Some v) h =
+  bool-cases (same p.0 k) (λ s. grind (s))
+    (λ s. bool-cases (before k p.0) (λ c. grind (s, c)) (λ c. grind (s, c, change-right ps b k (Some v) h)))
+
+pub under-trans : (hi : Option Bytes) (a b : Bytes) → before a b ≡ true → under hi b ≡ true → under hi a ≡ true
+under-trans None a b h g = refl
+under-trans (Some x) a b h g = before-trans a b x h g
+
+-- Keys before `s`, when `s` is not after `k`, are before `k`.
+pub bounded-below : (lo s k : Bytes) (a : Map) → bounded lo (Some s) a ≡ true → before k s ≡ false →
+  bounded [] (Some k) a ≡ true
+bounded-below lo s k [] h g = refl
+bounded-below lo s k (p ∷ ps) h g =
+  let lt : before p.0 s ≡ true = grind (h) in
+  grind (before-not-before p.0 s k lt g, bounded-below lo s k ps (grind (h)) g)
+
+-- Keys from `s` on, when `k` is before `s`, are after `k`.
+pub bounded-above : (s k : Bytes) (hi : Option Bytes) (b : Map) → bounded s hi b ≡ true → before k s ≡ true →
+  above k b ≡ true
+bounded-above s k hi [] h g = refl
+bounded-above s k hi (q ∷ qs) h g =
+  let ge : before q.0 s ≡ false = grind (h) in
+  grind (before-not-before k s q.0 g ge, bounded-above s k hi qs (grind (h)) g)
+
+pub sorted-app : (lo s : Bytes) (hi : Option Bytes) (a b : Map) → bounded lo (Some s) a ≡ true →
+  bounded s hi b ≡ true → sorted a ≡ true → sorted b ≡ true → sorted (a ++ b) ≡ true
+sorted-app lo s hi [] b ha hb sa sb = sb
+sorted-app lo s hi (p ∷ ps) b ha hb sa sb =
+  let lt : before p.0 s ≡ true = grind (ha) in
+  grind (sa, above-app p.0 ps b, bounded-above s p.0 hi b hb lt,
+    sorted-app lo s hi ps b (grind (ha)) hb (grind (sa)) sb)
+
+pub bounded-app : (lo s : Bytes) (hi : Option Bytes) (a b : Map) → bounded lo (Some s) a ≡ true →
+  bounded s hi b ≡ true → before lo s ≡ true → under hi s ≡ true → bounded lo hi (a ++ b) ≡ true
+bounded-app lo s hi [] [] ha hb l u = refl
+bounded-app lo s hi [] (q ∷ qs) ha hb l u =
+  let ge : before q.0 s ≡ false = grind (hb) in
+  let nl : before q.0 lo ≡ false = before-asym lo q.0 (before-not-before lo s q.0 l ge) in
+  grind (hb, nl, bounded-app lo s hi [] qs ha (grind (hb)) l u)
+bounded-app lo s hi (p ∷ ps) b ha hb l u =
+  let lt : before p.0 s ≡ true = grind (ha) in
+  grind (ha, under-trans hi p.0 s lt u, bounded-app lo s hi ps b (grind (ha)) hb l u)
+
+pub get-app-left : (a b : Map) (k : Bytes) → above k b ≡ true → get (a ++ b) k ≡ get a k
+get-app-left [] b k h = above-get k b h
+get-app-left (p ∷ ps) b k h = grind (get-app-left ps b k h)
+
+pub get-app-right : (a b : Map) (k : Bytes) → bounded [] (Some k) a ≡ true → get (a ++ b) k ≡ get b k
+get-app-right [] b k h = refl
+get-app-right (p ∷ ps) b k h =
+  let s : same p.0 k ≡ false = before-not-same p.0 k (grind (h)) in
+  grind (s, get-app-right ps b k (grind (h)))
+
+-- A sorted map cut in two at `h`, past its first pair and before its last: the halves are sorted, the first is
+-- before the first key of the second, and the second is from it on.
+
+pub before-nil : (x : Bytes) → before x [] ≡ false
+before-nil [] = refl
+before-nil (y ∷ ys) = refl
+
+pub above-take : (x : Bytes) (h : ℕ) (m : Map) → above x m ≡ true → above x (take h m) ≡ true
+above-take x zero m a = refl
+above-take x (suc h) [] a = refl
+above-take x (suc h) (p ∷ ps) a = grind (a, above-take x h ps (grind (a)))
+
+pub above-drop : (x : Bytes) (h : ℕ) (m : Map) → above x m ≡ true → above x (drop h m) ≡ true
+above-drop x zero m a = a
+above-drop x (suc h) [] a = refl
+above-drop x (suc h) (p ∷ ps) a = above-drop x h ps (grind (a))
+
+pub sorted-take : (h : ℕ) (m : Map) → sorted m ≡ true → sorted (take h m) ≡ true
+sorted-take zero m s = refl
+sorted-take (suc h) [] s = refl
+sorted-take (suc h) (p ∷ ps) s = grind (s, above-take p.0 h ps (grind (s)), sorted-take h ps (grind (s)))
+
+pub sorted-drop : (h : ℕ) (m : Map) → sorted m ≡ true → sorted (drop h m) ≡ true
+sorted-drop zero m s = s
+sorted-drop (suc h) [] s = refl
+sorted-drop (suc h) (p ∷ ps) s = sorted-drop h ps (grind (s))
+
+pub bounded-take : (lo : Bytes) (hi : Option Bytes) (h : ℕ) (m : Map) → bounded lo hi m ≡ true →
+  bounded lo hi (take h m) ≡ true
+bounded-take lo hi zero m b = refl
+bounded-take lo hi (suc h) [] b = refl
+bounded-take lo hi (suc h) (p ∷ ps) b = grind (b, bounded-take lo hi h ps (grind (b)))
+
+pub bounded-drop : (lo : Bytes) (hi : Option Bytes) (h : ℕ) (m : Map) → bounded lo hi m ≡ true →
+  bounded lo hi (drop h m) ≡ true
+bounded-drop lo hi zero m b = b
+bounded-drop lo hi (suc h) [] b = refl
+bounded-drop lo hi (suc h) (p ∷ ps) b = bounded-drop lo hi h ps (grind (b))
+
+pub above-first-drop : (x : Bytes) (h : ℕ) (m : Map) → above x m ≡ true → h < length m →
+  before x (first (drop h m)) ≡ true
+above-first-drop x h [] a lt = absurd (grind (lt))
+above-first-drop x zero (p ∷ ps) a lt = grind (a)
+above-first-drop x (suc h) (p ∷ ps) a lt = above-first-drop x h ps (grind (a)) (grind (lt))
+
+pub take-before-first : (h : ℕ) (m : Map) → sorted m ≡ true → h < length m →
+  bounded [] (Some (first (drop h m))) (take h m) ≡ true
+take-before-first zero m s lt = refl
+take-before-first (suc h) [] s lt = absurd (grind (lt))
+take-before-first (suc h) (p ∷ ps) s lt =
+  let b : before p.0 (first (drop h ps)) ≡ true = above-first-drop p.0 h ps (grind (s)) (grind (lt)) in
+  grind (b, before-nil p.0, take-before-first h ps (grind (s)) (grind (lt)))
+
+pub above-from : (x : Bytes) (hi : Option Bytes) (lo : Bytes) (m : Map) → above x m ≡ true → bounded lo hi m ≡ true →
+  bounded x hi m ≡ true
+above-from x hi lo [] a b = refl
+above-from x hi lo (p ∷ ps) a b =
+  grind (a, b, before-asym x p.0 (grind (a)), above-from x hi lo ps (grind (a)) (grind (b)))
+
+pub from-first : (lo : Bytes) (hi : Option Bytes) (m : Map) → sorted m ≡ true → bounded lo hi m ≡ true →
+  bounded (first m) hi m ≡ true
+from-first lo hi [] s b = refl
+from-first lo hi (p ∷ ps) s b = grind (b, before-irrefl p.0, above-from p.0 hi lo ps (grind (s)) (grind (b)))
+
+pub lo-first : (lo s : Bytes) (hi : Option Bytes) (h : ℕ) (m : Map) → 1 ≤ h → h < length m → bounded lo hi m ≡ true →
+  bounded [] (Some s) (take h m) ≡ true → before lo s ≡ true
+lo-first lo s hi zero m le lt b t = absurd (grind (le))
+lo-first lo s hi (suc h) [] le lt b t = absurd (grind (lt))
+lo-first lo s hi (suc h) (p ∷ ps) le lt b t =
+  not-before-before lo p.0 s (grind (b)) (grind (t))
+
+pub under-first : (lo : Bytes) (hi : Option Bytes) (m : Map) → bounded lo hi m ≡ true → 1 ≤ length m →
+  under hi (first m) ≡ true
+under-first lo hi [] b le = absurd (grind (le))
+under-first lo hi (p ∷ ps) b le = grind (b)
+
+pub bounded-meet : (lo s : Bytes) (hi : Option Bytes) (a : Map) → bounded [] (Some s) a ≡ true →
+  bounded lo hi a ≡ true → bounded lo (Some s) a ≡ true
+bounded-meet lo s hi [] t b = refl
+bounded-meet lo s hi (p ∷ ps) t b = grind (t, b, bounded-meet lo s hi ps (grind (t)) (grind (b)))
+
+-- `range` gives exactly the pairs of the map whose key is within the range, and in order.
+pub range-get : (m : Map) (lo : Bytes) (hi : Option Bytes) (k : Bytes) →
+  get (range m lo hi) k ≡ cond (within lo hi k) (get m k) None
+range-get [] lo hi k = bool-cases (within lo hi k) (λ y. grind (y)) (λ n. grind (n))
+range-get (p ∷ ps) lo hi k =
+  let ih = range-get ps lo hi k in
+  bool-cases (same p.0 k)
+    (λ s. let e : p.0 ≡ k = same-eq _ _ s in
+      let w : within lo hi p.0 ≡ within lo hi k = ap (within lo hi) e in
+      bool-cases (within lo hi k) (λ y. grind (s, w, y, ih)) (λ n. grind (s, w, n, ih)))
+    (λ s. bool-cases (within lo hi p.0) (λ y. grind (s, y, ih)) (λ n. grind (s, n, ih)))
+
+pub range-above : (x : Bytes) (m : Map) (lo : Bytes) (hi : Option Bytes) → above x m ≡ true →
+  above x (range m lo hi) ≡ true
+range-above x [] lo hi h = refl
+range-above x (p ∷ ps) lo hi h =
+  let ih = range-above x ps lo hi (grind (h)) in
+  bool-cases (within lo hi p.0) (λ y. grind (h, y, ih)) (λ n. grind (h, n, ih))
+
+pub range-sorted : (m : Map) (lo : Bytes) (hi : Option Bytes) → sorted m ≡ true → sorted (range m lo hi) ≡ true
+range-sorted [] lo hi h = refl
+range-sorted (p ∷ ps) lo hi h =
+  let ih = range-sorted ps lo hi (grind (h)) in
+  let ab = range-above p.0 ps lo hi (grind (h)) in
+  bool-cases (within lo hi p.0) (λ y. grind (h, y, ih, ab)) (λ n. grind (h, n, ih))
+
+pub range-bounded : (m : Map) (lo : Bytes) (hi : Option Bytes) → bounded lo hi (range m lo hi) ≡ true
+range-bounded [] lo hi = refl
+range-bounded (p ∷ ps) lo hi =
+  let ih = range-bounded ps lo hi in
+  bool-cases (within lo hi p.0) (λ y. grind (y, ih)) (λ n. grind (n, ih))

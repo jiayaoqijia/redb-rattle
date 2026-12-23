@@ -1,0 +1,1707 @@
+-- Copyright 2026 The redb-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Steps
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from native.List use elements, lengths, length-drop, drop_of_length-le
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use ◌*◌, ◌⊎◌, Option, None, List, ℕ, ◌&&◌, ◌≡◌, ◌<◌, ◌≤◌, ◌-◌, ◌+◌, ◌++◌, ◌%◌, ◌/◌, take, length, drop, ltb, eqb, false, true, [], ◌∷◌,
+    inl, inr, refl, Some
+from std.Path use ap, sym, subst, ◌∙◌
+from Rattle.redb.specs use Bytes, before
+from Rattle.redb.crate.needs use run_events-loop-i-init-goal, run_events-write-requires-goal, run_events-returns-in-Err-goal,
+    run_events-loop-i-preserved-goal, run_events-returns-goal
+from Rattle.redb.crate.needs use impl-Database-S-create-returns-then-not-starts_with-goal
+from Rattle.redb.crate.needs use impl-WriteTransaction-S-commit-returns-then-len-end-clause-crash-goal,
+    impl-WriteTransaction-S-commit-run_events-done-requires-goal, impl-WriteTransaction-S-commit-returns-in-Err-clause-crash-goal,
+    impl-WriteTransaction-S-commit-invariant_of-result-2-goal, impl-WriteTransaction-S-commit-returns-goal,
+    impl-WriteTransaction-S-commit-returns-clause-crash-goal
+from Rattle.redb.specs.Lemmas.Crash use Commits, commit-image
+from Rattle.redb.specs use fresh, same
+from RattleGenerated.Prelude use ◌≢◌
+from RattleGenerated.Prelude use min
+from Rattle.redb.specs use Survives, CrashSafe, image, go, fitsw, SlotLands, held, slot_off, commit_evs, new_pages, new_slot
+from Rattle.redb.specs.Lemmas.Crash use commit-steps, cevs, opened-content
+from Rattle.redb.types use Event, Write, Sync
+from Rattle.redb.specs use run, inb, settled
+from Rattle.redb.specs.Lemmas.Events use run-write, run-sync, settled-snoc, take-app-len, drop-app-len, run-app, put-over-prefix, put-step, put-done, put-clamp
+from Rattle.redb.crate.needs use write_in-returns-goal, write_in-loop-i-init-goal, write_in-loop-i-preserved-goal
+from Rattle.redb.crate.needs use impl-WriteTransaction-S-open_table-returns-goal
+from Rattle.redb.crate.needs use impl-WriteTransaction-S-put_key-invariant_of-self-goal, impl-WriteTransaction-S-put_key-returns-goal
+from Rattle.redb.crate.needs use impl-Database-S-3-begin_write-invariant_of-result-goal, impl-Database-S-3-begin_write-returns-goal
+from Rattle.redb.crate.needs use pages_fit-returns-then-not-page_fits-goal, pages_fit-loop-i-preserved-goal
+from Rattle.redb.crate.needs use pairs_fit-loop-i-preserved-goal, entries_fit-loop-i-preserved-goal
+from Rattle.redb.crate.needs use key_before-returns-then-a-b-goal, key_before-loop-i-preserved-goal,
+    key_before-returns-goal
+from Rattle.redb.specs use same
+from Rattle.redb.specs.Lemmas.Order use same-eq, same-refl, bool-cases
+from native.List use take_of_length-le
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from RattleGenerated.Prelude use Bool
+from Rattle.redb.crate.needs use key_same-returns-then-len-len-goal, key_same-returns-then-a-b-goal,
+    key_same-loop-i-preserved-goal, key_same-returns-goal
+from native.List use get_elem?, take-append-drop, set
+from Rattle.redb.crate.proofs.Steps use route-short, route-step, child-at, child-out, relabel-set, relabel-nil,
+    replace-mid, replace-end, rd8-at, at-drop, ocase-cons, dpairs-step, dpairs-fail1, dpairs-fail2, dents-step,
+    dents-fail1, dents-fail2, dpages-step, dpages-fail, dpage-leaf, dpage-branch, dpage-other, drop2, drop1,
+    sorted-step, sorted-short, drop-start, opened-at, opened-nopages, put-long, put-short, take-short, kid-out, kid-in, both-shift, kids-fail-fit, kids-fail-kid, kids-step, encpairs-snoc, encents-snoc, walk-none, walks-snoc, walk-leaf, walk-branch
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_take
+from native.List use take-take, length-take, drop-drop
+from Rattle.redb.specs use relabel, replace, range, within, under
+from Rattle.redb.crate.needs use get_pairs-loop-c-init-goal, get_pairs-get_bytes-requires-goal, get_pairs-returns-in-None-clause-reads-goal, get_pairs-returns-in-None-clause-fits-goal, get_pairs-overflow_add-c-goal, get_pairs-loop-c-preserved-goal, get_pairs-loop-c-smaller-goal, get_pairs-returns-clause-reads-goal, get_pairs-returns-clause-fits-goal, get_pairs-get_bytes-2-requires-goal, get_pairs-returns-in-None-2-clause-reads-goal, get_pairs-returns-in-None-2-clause-fits-goal
+from Rattle.redb.crate.needs use get_entries-get_bytes-requires-goal, get_entries-get_u64-requires-goal, get_entries-loop-c-init-goal, get_entries-loop-c-preserved-goal, get_entries-loop-c-smaller-goal, get_entries-overflow_add-c-goal, get_entries-returns-clause-fits-goal, get_entries-returns-clause-reads-goal, get_entries-returns-in-None-2-clause-fits-goal, get_entries-returns-in-None-2-clause-reads-goal, get_entries-returns-in-None-clause-fits-goal, get_entries-returns-in-None-clause-reads-goal, get_pages-get_page-requires-goal, get_pages-loop-c-init-goal, get_pages-loop-c-preserved-goal, get_pages-loop-c-smaller-goal, get_pages-overflow_add-c-goal, get_pages-returns-clause-fits-goal, get_pages-returns-clause-reads-goal, get_pages-returns-in-None-clause-fits-goal, get_pages-returns-in-None-clause-reads-goal
+from Rattle.redb.crate.needs use get_page-returns-clause-reads-goal
+from Rattle.redb.types use Page, Leaf, Branch
+from Rattle.redb.crate.needs use pairs_sorted-returns-then-not-key_before-goal, pairs_sorted-loop-i-preserved-goal, pairs_sorted-returns-goal, pairs_bounded-returns-then-not-key_within-goal, pairs_bounded-loop-i-preserved-goal, copy_pairs-loop-i-preserved-goal, copy_pairs-returns-goal, check_kids-returns-then-not-fits-goal, check_kids-returns-then-es-i-goal, check_kids-returns-in-None-goal, check_kids-loop-j-preserved-goal, check_kids-returns-then-es-i-2-goal, check_kids-returns-goal
+from Rattle.redb.specs use sorted, bounded, kids, kid, both, tree
+from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some
+from Rattle.redb.crate.needs use copy_range-loop-i-preserved-goal, copy_range-returns-goal, open_bytes-returns-in-None-2-goal, open_bytes-returns-goal
+from Rattle.redb.specs use opened, pick, dslot, slot_at, magic, content, same, dpages
+from Rattle.redb.crate.needs use impl-ReadTransaction-a-S-open_table-returns-goal, join_bytes-loop-i-init-goal, join_bytes-loop-i-preserved-goal, join_bytes-returns-goal, table_pairs-loop-i-preserved-goal, table_pairs-returns-goal, table_get-returns-goal, table_range-returns-goal
+from Rattle.redb.specs use State, put_at, Wrote, encslot, other, most, Committing, topen, change, write as swrite, content, fitpairs, fitents, fitall, tview, tpre, tmark, mapof, walk, look, range, TableOpened, get as sget
+from Rattle.redb.specs.Lemmas.Crash use commit-ok, opened-end, length-put-ge
+from Rattle.redb.specs.Lemmas.Store use tview-get, content-some, mapof-some, write-ext, ext-take
+from Rattle.redb.specs.Lemmas.Write use content-write
+from Rattle.redb.specs.Lemmas.Write use content-look, content-walk
+from Rattle.redb.crate.needs use put_u64-loop-j-preserved-goal, put_u64-returns-goal, put_bytes-loop-i-init-goal,
+    put_bytes-loop-i-preserved-goal, put_bytes-returns-goal, put_pages-loop-i-preserved-goal, put_pages-returns-goal,
+    fnv64-loop-i-preserved-goal, get_u64-returns-clause-reads-goal, get_bytes-loop-i-preserved-goal, get_bytes-returns-clause-reads-goal, put_page-loop-i-init-goal, put_page-loop-i-preserved-goal,
+    put_page-loop-i-in-Branch-init-goal, put_page-loop-i-in-Branch-preserved-goal, put_page-returns-goal
+from Rattle.redb.specs use le, u64, encb, encpages, encp, fnv, rd, rdb, dpairs, dents, dpage, dpages, ocase, Reads, Fits, Entries, Pages
+from Rattle.redb.crate.needs use walk_into-returns-then-n-eq0-goal, walk_into-returns-then-i-len-goal,
+    walk_into-loop-j-init-goal, walk_into-loop-j-preserved-goal, walk_into-loop-j-in-Branch-init-goal,
+    walk_into-loop-j-in-Branch-preserved-goal, walk_into-returns-goal
+from Rattle.redb.specs use walk, walks, Map
+from Rattle.redb.crate.needs use map_range-loop-i-preserved-goal, map_range-returns-goal, replace_at-returns-goal, copy_entries-loop-i-preserved-goal, copy_entries-returns-goal
+from Rattle.redb.crate.needs use route-overflow_add-j-goal, route-returns-then-key_before-goal,
+    route-loop-j-preserved-goal, route-returns-goal, child_of-returns-goal, leaf_out-returns-clause-pages-goal,
+    branch_out-returns-clause-pages-goal
+from Rattle.redb.specs use route
+from std.List use append_assoc, append-nil
+from Rattle.redb.specs use put, del
+from Rattle.redb.crate.needs use copy_bytes-loop-i-preserved-goal, copy_bytes-returns-goal,
+    map_del-loop-i-preserved-goal, map_del-returns-goal, map_put-loop-i-preserved-goal, map_put-returns-goal
+
+
+pub before-nil-l : (x : Bytes) → before [] x ≡ ltb 0 (length x)
+before-nil-l [] = refl
+before-nil-l (y ∷ ys) = grind
+
+pub before-nil-r : (x : Bytes) → before x [] ≡ false
+before-nil-r [] = refl
+before-nil-r (y ∷ ys) = refl
+
+pub ruleset default_tactic = (auto, with_elements, elements, lengths, settled-snoc, put-over-prefix, same-eq)
+
+pub key_before-returns-then-a-b {𝓁} : key_before-returns-then-a-b-goal {𝓁}
+key_before-returns-then-a-b known =
+  let da = drop_next known.args.a.now known.loop-i.i known.element-a.is in
+  let db = drop_next known.args.b.now known.loop-i.i known.element-b.is in
+  grind (known.loop-i.invariant.0, da, db, known.if-a-b.is)
+
+pub key_before-loop-i-preserved {𝓁} : key_before-loop-i-preserved-goal {𝓁}
+key_before-loop-i-preserved known =
+  let da = drop_next known.args.a.now known.loop-i.i known.element-a.is in
+  let db = drop_next known.args.b.now known.loop-i.i known.element-b.is in
+  (grind (known.loop-i.invariant.0, da, db, known.if-a-b.is, known.i.is),
+   grind (known.loop-i.invariant.1, known.i.is, known.if-i-len.is, known.len.ensures.value),
+   grind (known.loop-i.invariant.2, known.i.is, known.if-i-len-then-i-len.is, known.len-then-i-len.ensures.value))
+
+pub key_before-returns {𝓁} : key_before-returns-goal {𝓁}
+key_before-returns known =
+  let la = known.len-2.ensures.value in
+  let lb = known.len-3.ensures.value in
+  let inv = known.loop-i.invariant in
+  elim known.not-then-i-len.branch [
+    inl way ↦
+      let e = drop_of_length-le known.args.a.now {i = known.loop-i.i} (grind (way.if-i-len.is, known.len.ensures.value)) in
+      grind (inv.0, e, before-nil-l (drop known.loop-i.i known.args.b.now), length-drop known.loop-i.i known.args.b.now,
+        la, lb, inv.1, inv.2, way.if-i-len.is, known.len.ensures.value)
+  | inr way ↦
+      let e = drop_of_length-le known.args.b.now {i = known.loop-i.i} (grind (way.if-i-len-then-i-len.is, way.len-then-i-len.ensures.value)) in
+      grind (inv.0, e, before-nil-r (drop known.loop-i.i known.args.a.now), la, lb, inv.1, inv.2,
+        way.if-i-len-then-i-len.is, way.len-then-i-len.ensures.value)
+  ]
+
+
+pub same-ne : (a b : Bytes) → ((a ≡ b) → ⊥) → same a b ≡ false
+same-ne a b ne = bool-cases {A = same a b ≡ false} (same a b) (λ t. absurd (ne (same-eq a b t))) (λ f. f)
+
+pub key_same-returns-then-len-len {𝓁} : key_same-returns-then-len-len-goal {𝓁}
+key_same-returns-then-len-len known =
+  sym (same-ne known.args.a.now known.args.b.now (λ e. known.if-len-len.is
+    (grind (known.len.ensures.value, known.len-2.ensures.value, ap length e))))
+
+pub key_same-returns-then-a-b {𝓁} : key_same-returns-then-a-b-goal {𝓁}
+key_same-returns-then-a-b known =
+  sym (same-ne known.args.a.now known.args.b.now (λ e. known.if-a-b.is
+    (grind (known.element-a.is, known.element-b.is, ap (λ l. get_elem? l known.loop-i.i) e))))
+
+pub key_same-loop-i-preserved {𝓁} : key_same-loop-i-preserved-goal {𝓁}
+key_same-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let ta = take_next known.args.a.now known.loop-i.i known.element-a.is in
+  let tb = take_next known.args.b.now known.loop-i.i known.element-b.is in
+  (grind (ta, tb, inv.0, known.if-a-b.is, known.i.is),
+   grind (known.i.is, known.loop-i-test.is, known.len-3.ensures.value),
+   inv.2)
+
+pub key_same-returns {𝓁} : key_same-returns-goal {𝓁}
+key_same-returns known =
+  let inv = known.loop-i.invariant in
+  let ea = take_of_length-le known.args.a.now {i = known.loop-i.i} (grind (known.loop-i-test.is, known.len-3.ensures.value)) in
+  let eb = take_of_length-le known.args.b.now {i = known.loop-i.i} (grind (known.loop-i-test.is, known.len-3.ensures.value, inv.2)) in
+  let e : known.args.a.now ≡ known.args.b.now = sym ea ∙ inv.0 ∙ eb in
+  sym (subst (λ q. same known.args.a.now q ≡ true) e (same-refl known.args.a.now))
+
+
+pub take-succ : {A : Type 0} (l : List A) (i : ℕ) (x : A) → get_elem? l i ≡ Some x → take (i + 1) l ≡ take i l ++ [ x ]
+take-succ l i x h = take_next l i h
+
+pub copy_bytes-loop-i-preserved {𝓁} : copy_bytes-loop-i-preserved-goal {𝓁}
+copy_bytes-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  (grind (inv.0, known.push.ensures.value, known.i.is, take_next known.args.s.now known.loop-i.i known.element-s.is),
+   grind (known.i.is, known.loop-i-test.is, known.len.ensures.value))
+
+pub copy_bytes-returns {𝓁} : copy_bytes-returns-goal {𝓁}
+copy_bytes-returns known =
+  let inv = known.loop-i.invariant in
+  inv.0 ∙ take_of_length-le known.args.s.now {i = known.loop-i.i} (grind (known.loop-i-test.is, known.len.ensures.value))
+
+-- `del` and `put` on a list that starts with `p`.
+pub del-same : (p : Bytes × Bytes) (ps : List (Bytes × Bytes)) (k : Bytes) → same p.0 k ≡ true → del (p ∷ ps) k ≡ ps
+del-same p ps k h = grind (h)
+
+pub del-other : (p : Bytes × Bytes) (ps : List (Bytes × Bytes)) (k : Bytes) → same p.0 k ≡ false →
+  del (p ∷ ps) k ≡ p ∷ del ps k
+del-other p ps k h = grind (h)
+
+pub put-same : (p : Bytes × Bytes) (ps : List (Bytes × Bytes)) (k v : Bytes) → same p.0 k ≡ true →
+  put (p ∷ ps) k v ≡ (k, v) ∷ ps
+put-same p ps k v h = grind (h)
+
+pub put-before : (p : Bytes × Bytes) (ps : List (Bytes × Bytes)) (k v : Bytes) → same p.0 k ≡ false →
+  before k p.0 ≡ true → put (p ∷ ps) k v ≡ (k, v) ∷ p ∷ ps
+put-before p ps k v h b = grind (h, b)
+
+pub put-after : (p : Bytes × Bytes) (ps : List (Bytes × Bytes)) (k v : Bytes) → same p.0 k ≡ false →
+  before k p.0 ≡ false → put (p ∷ ps) k v ≡ p ∷ put ps k v
+put-after p ps k v h b = grind (h, b)
+
+pub map_del-loop-i-preserved {𝓁} : map_del-loop-i-preserved-goal {𝓁}
+map_del-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let m = known.args.m.now in
+  let k = known.args.k.now in
+  let ip : known.i.result ≤ length m = grind (known.i.is, known.loop-i-test.is, known.len.ensures.value) in
+  elim known.if-done.branch [
+    inl w ↦
+      let dn = drop_next m known.loop-i.i w.element-m.is in
+      let e = inv.0 w.if-done.is in
+      (λ d. grind (e, dn, w.push.ensures.value, w.copy_pair.ensures.value, w.out-is, w.done-is, known.i.is, append_assoc),
+       λ d. absurd (grind (d, w.done-is, w.if-done.is)),
+       ip)
+  | inr w ↦
+      let dn = drop_next m known.loop-i.i w.element-m.is in
+      let e = inv.1 w.if-done.is in
+      let x = w.element-m.value in
+      elim w.if-key_same.branch [
+        inl v ↦
+          let sm : same x.0 k ≡ true = grind (v.if-key_same.is, w.key_same.ensures.value, w.deref.ensures.value) in
+          (λ d. grind (e, dn, del-same x (drop (known.loop-i.i + 1) m) k sm, v.out-is, w.out-is, known.i.is),
+           λ d. absurd (grind (d, v.done-is, w.done-is)),
+           ip)
+      | inr v ↦
+          let sm : same x.0 k ≡ false = grind (v.if-key_same.is, w.key_same.ensures.value, w.deref.ensures.value) in
+          (λ d. absurd (grind (d, v.done-is, w.done-is, w.if-done.is)),
+           λ d. grind (e, dn, del-other x (drop (known.loop-i.i + 1) m) k sm, v.out-is, w.out-is, known.i.is,
+             v.push-else-key_same.ensures.value, v.copy_pair-else-key_same.ensures.value, append_assoc),
+           ip)
+      ]
+  ]
+
+pub map_del-returns {𝓁} : map_del-returns-goal {𝓁}
+map_del-returns known =
+  let inv = known.loop-i.invariant in
+  let m = known.args.m.now in
+  let dz = drop_of_length-le m {i = known.loop-i.i} (grind (known.loop-i-test.is, known.len.ensures.value)) in
+  bool-cases {A = known.loop-i.out ≡ del m known.args.k.now} known.loop-i.done
+    (λ d. grind (inv.0 d, dz, append-nil known.loop-i.out))
+    (λ d. grind (inv.1 d, dz, append-nil known.loop-i.out))
+
+pub map_put-loop-i-preserved {𝓁} : map_put-loop-i-preserved-goal {𝓁}
+map_put-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let m = known.args.m.now in
+  let k = known.args.k.now in
+  let vv = known.args.v.now in
+  let ip : known.i.result ≤ length m = grind (known.i.is, known.loop-i-test.is, known.len.ensures.value) in
+  elim known.if-done.branch [
+    inl w ↦
+      let dn = drop_next m known.loop-i.i w.element-m.is in
+      let e = inv.0 w.if-done.is in
+      (λ d. grind (e, dn, w.push.ensures.value, w.copy_pair.ensures.value, w.out-is, w.done-is, known.i.is, append_assoc),
+       λ d. absurd (grind (d, w.done-is, w.if-done.is)),
+       ip)
+  | inr w ↦
+      let dn = drop_next m known.loop-i.i w.element-m.is in
+      let e = inv.1 w.if-done.is in
+      let x = w.element-m.value in
+      let rest = drop (known.loop-i.i + 1) m in
+      elim w.if-key_same.branch [
+        inl v ↦
+          let sm : same x.0 k ≡ true = grind (v.if-key_same.is, w.key_same.ensures.value, w.deref.ensures.value) in
+          (λ d. grind (e, dn, put-same x rest k vv sm, v.out-is, w.out-is, known.i.is, v.push-then-key_same.ensures.value,
+             v.copy_bytes.ensures.value, v.copy_bytes-then-key_same.ensures.value, append_assoc),
+           λ d. absurd (grind (d, v.done-is, w.done-is)),
+           ip)
+      | inr v ↦
+          let sm : same x.0 k ≡ false = grind (v.if-key_same.is, w.key_same.ensures.value, w.deref.ensures.value) in
+          elim v.if-key_before.branch [
+            inl q ↦
+              let bf : before k x.0 ≡ true = grind (q.if-key_before.is, v.key_before.ensures.value, v.deref-else-key_same.ensures.value) in
+              (λ d. grind (e, dn, put-before x rest k vv sm bf, q.out-is, v.out-is, w.out-is, known.i.is,
+                 q.push-then-key_before.ensures.value, q.push-then-key_before-2.ensures.value,
+                 q.copy_bytes-then-key_before.ensures.value, q.copy_bytes-then-key_before-2.ensures.value,
+                 q.copy_pair-then-key_before.ensures.value, append_assoc),
+               λ d. absurd (grind (d, q.done-is, v.done-is, w.done-is)),
+               ip)
+          | inr q ↦
+              let bf : before k x.0 ≡ false = grind (q.if-key_before.is, v.key_before.ensures.value, v.deref-else-key_same.ensures.value) in
+              (λ d. absurd (grind (d, q.done-is, v.done-is, w.done-is, w.if-done.is)),
+               λ d. grind (e, dn, put-after x rest k vv sm bf, q.out-is, v.out-is, w.out-is, known.i.is,
+                 q.push-else-key_before.ensures.value, q.copy_pair-else-key_before.ensures.value, append_assoc),
+               ip)
+          ]
+      ]
+  ]
+
+pub map_put-returns {𝓁} : map_put-returns-goal {𝓁}
+map_put-returns known =
+  let inv = known.loop-i.invariant in
+  let m = known.args.m.now in
+  let dz = drop_of_length-le m {i = known.loop-i.i} (grind (known.loop-i-test.is, known.len.ensures.value)) in
+  elim known.if-not-done.branch [
+    inl w ↦ grind (inv.1 (grind (w.if-not-done.is)), dz, w.out-is, w.push-then-not-done.ensures.value,
+      w.copy_bytes-then-not-done.ensures.value, w.copy_bytes-then-not-done-2.ensures.value)
+  | inr w ↦ grind (inv.0 (grind (w.if-not-done.is)), dz, w.out-is, append-nil known.loop-i.out)
+  ]
+
+pub route-overflow_add-j {𝓁} : route-overflow_add-j-goal {𝓁}
+route-overflow_add-j known =
+  elim known.loop-j.invariant.2 [
+    inl z ↦ grind (z)
+  | inr l ↦ grind (l, known.ranges.es-length, known.wide_words.address_space)
+  ]
+
+pub route-returns-then-key_before {𝓁} : route-returns-then-key_before-goal {𝓁}
+route-returns-then-key_before known =
+  let st = route-step known.args.es.now known.loop-j.j known.args.k.now known.element-es.value
+    (grind (known.element-es.is)) in
+  grind (st, known.loop-j.invariant.0, known.key_before.ensures.value, known.deref.ensures.value, known.if-key_before.is)
+
+pub route-loop-j-preserved {𝓁} : route-loop-j-preserved-goal {𝓁}
+route-loop-j-preserved known =
+  let st = route-step known.args.es.now known.loop-j.j known.args.k.now known.element-es.value
+    (grind (known.element-es.is)) in
+  (grind (st, known.loop-j.invariant.0, known.key_before.ensures.value, known.deref.ensures.value, known.if-key_before.is,
+     known.j.is),
+   grind (known.j.is, known.loop-j-test.is, known.len.ensures.value),
+   inr (grind (known.j.is, known.loop-j-test.is, known.len.ensures.value)))
+
+pub route-returns {𝓁} : route-returns-goal {𝓁}
+route-returns known =
+  let sh = route-short (drop known.loop-j.j known.args.es.now) known.args.k.now
+    (grind (length-drop known.loop-j.j known.args.es.now, known.loop-j-test.is, known.len.ensures.value)) in
+  grind (sh, known.loop-j.invariant.0)
+
+pub child_of-returns {𝓁} : child_of-returns-goal {𝓁}
+child_of-returns known =
+  elim known.if-j-len.branch [
+    inl w ↦ grind (child-at known.args.es.now known.args.j w.element-es.value w.element-es.is, w.value-is)
+  | inr w ↦ grind (child-out known.args.es.now known.args.j (grind (w.if-j-len.is, known.len.ensures.value)), w.value-is)
+  ]
+
+pub leaf_out-returns-clause-pages {𝓁} : leaf_out-returns-clause-pages-goal {𝓁}
+leaf_out-returns-clause-pages known =
+  elim known.if-len-le16.branch [
+    inl w ↦ grind (w.push.ensures.value, w.if-len-le16.is, known.len-2.ensures.value)
+  | inr w ↦ grind (w.push-else-len-le16.ensures.value, w.push-else-len-le16-2.ensures.value,
+      w.split_off-right.ensures.front, w.split_off-right.ensures.rest, w.h.is, w.len-else-len-le16.ensures.value,
+      w.if-len-le16.is, known.len-2.ensures.value, append_assoc)
+  ]
+
+pub branch_out-returns-clause-pages {𝓁} : branch_out-returns-clause-pages-goal {𝓁}
+branch_out-returns-clause-pages known =
+  elim known.if-len-le16.branch [
+    inl w ↦ grind (w.push.ensures.value, w.if-len-le16.is, known.len-2.ensures.value)
+  | inr w ↦ grind (w.push-else-len-le16.ensures.value, w.push-else-len-le16-2.ensures.value,
+      w.split_off-right.ensures.front, w.split_off-right.ensures.rest, w.h.is, w.len-else-len-le16.ensures.value,
+      w.if-len-le16.is, known.len-2.ensures.value, append_assoc)
+  ]
+
+pub replace_at-returns {𝓁} : replace_at-returns-goal {𝓁}
+replace_at-returns known =
+  let es = known.args.es in
+  let rs = known.args.rs in
+  let j = known.args.j in
+  elim known.if-j-len.branch [
+    inl w ↦
+      let jl : j < length es = grind (w.if-j-len.is, known.len.ensures.value) in
+      let lt : length (take (j + 1) es) ≡ j + 1 = grind (length-take (j + 1) es, jl) in
+      let fr = w.split_off-after.ensures.front in
+      let at : get_elem? (take (j + 1) es) j ≡ get_elem? es j = at_take es (j + 1) j (grind) in
+      let pr : w.borrow-pop.new ≡ take j es =
+        grind (w.pop.ensures.rest, fr, lt, take-take j (j + 1) es) in
+      elim w.match-pop.branch [
+        inl v ↦
+          let e = v.in-Some.field-0 in
+          let ge : get_elem? es j ≡ Some e = grind (w.pop.ensures.last, v.in-Some.is, fr, lt, at) in
+          let mid = replace-mid es j rs e ge in
+          let rl : w.match-pop.rs ≡ relabel e.0 rs =
+            elim v.if-len-gt0.branch [
+              inl q ↦
+                let r0 : q.deref_mut.result.old ≡ rs = grind (q.deref_mut.ensures.before) in
+                let r1 : q.deref_mut.result.new ≡ q.borrow-deref_mut.new = grind (q.deref_mut.ensures.after) in
+                let ev = q.element-value.value in
+                let g0 : get_elem? rs 0 ≡ Some ev = grind (q.element-value.is, r0) in
+                grind (v.rs-is, q.rs-is, r1, q.end-value, r0, relabel-set e.0 rs ev g0)
+            | inr q ↦ grind (v.rs-is, q.rs-is, relabel-nil e.0 rs (grind (q.if-len-gt0.is, v.len-in-Some.ensures.value)))
+            ] in
+          grind (w.es-is, w.append-then-j-len.ensures.elements, w.append.ensures.elements, pr, rl, mid,
+            w.split_off-after.ensures.rest, append_assoc)
+      | inr v ↦ absurd (grind (w.pop.ensures.some (grind (v.value-is, v.in-None.is)), fr, lt))
+      ]
+  | inr w ↦ grind (w.es-is, w.append-else-j-len.ensures.elements, replace-end es j rs (grind (w.if-j-len.is, known.len.ensures.value)))
+  ]
+
+pub copy_entries-loop-i-preserved {𝓁} : copy_entries-loop-i-preserved-goal {𝓁}
+copy_entries-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  (grind (inv.0, known.push.ensures.value, known.i.is, known.copy_bytes.ensures.value, known.deref.ensures.value,
+     take_next known.args.es.now known.loop-i.i known.element-es.is),
+   grind (known.i.is, known.loop-i-test.is, known.len.ensures.value))
+
+pub copy_entries-returns {𝓁} : copy_entries-returns-goal {𝓁}
+copy_entries-returns known =
+  let inv = known.loop-i.invariant in
+  inv.0 ∙ take_of_length-le known.args.es.now {i = known.loop-i.i} (grind (known.loop-i-test.is, known.len.ensures.value))
+
+pub map_range-loop-i-preserved {𝓁} : map_range-loop-i-preserved-goal {𝓁}
+map_range-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let m = known.args.m.now in
+  let lo = known.args.lo.now in
+  let hi = known.args.hi.now in
+  let x = known.element-m.value in
+  let dn = drop_next m known.loop-i.i known.element-m.is in
+  let bl : known.key_before.result ≡ before x.0 lo = grind (known.key_before.ensures.value, known.deref.ensures.value) in
+  let kp : known.after-if-not-key_before.keep ≡ within lo hi x.0 =
+    elim known.after-if-not-key_before.branch [
+      inl w ↦ elim w.match-hi.branch [
+          inl q ↦ grind (w.keep-is, w.if-not-key_before.is, bl, w.if-key_before.is, q.value-is,
+            q.key_before-in-Some.ensures.value, q.deref-in-Some.ensures.value, q.deref-in-Some-2.ensures.value, q.in-Some.is)
+        | inr q ↦ grind (w.keep-is, w.if-not-key_before.is, bl, q.in-None.is)
+        ]
+    | inr w ↦ elim w.not-then-not-key_before.branch [
+          inl q ↦ grind (w.keep-is, q.if-not-key_before.is, bl)
+        | inr q ↦ elim q.match-hi.branch [
+              inl z ↦ grind (w.keep-is, q.if-not-key_before.is, bl, q.if-key_before.is, z.value-is,
+                z.key_before-in-Some.ensures.value, z.deref-in-Some.ensures.value, z.deref-in-Some-2.ensures.value,
+                z.in-Some.is)
+            | inr z ↦ absurd (grind (q.if-key_before.is, z.value-is))
+            ]
+        ]
+    ] in
+  let ip : known.i.result ≤ length m = grind (known.i.is, known.loop-i-test.is, known.len.ensures.value) in
+  elim known.if-keep.branch [
+    inl w ↦ (grind (inv.0, dn, w.out-is, w.push.ensures.value, w.copy_pair.ensures.value, kp, w.if-keep.is, known.i.is,
+        append_assoc), ip)
+  | inr w ↦ (grind (inv.0, dn, w.out-is, kp, w.if-keep.is, known.i.is), ip)
+  ]
+
+pub map_range-returns {𝓁} : map_range-returns-goal {𝓁}
+map_range-returns known =
+  let dz = drop_of_length-le known.args.m.now {i = known.loop-i.i} (grind (known.loop-i-test.is, known.len.ensures.value)) in
+  grind (known.loop-i.invariant.0, dz, append-nil known.loop-i.out)
+
+pub walk_into-returns-then-n-eq0 {𝓁} : walk_into-returns-then-n-eq0-goal {𝓁}
+walk_into-returns-then-n-eq0 known =
+  let w0 : walk known.args.pages.now known.args.n known.args.i ≡ [] =
+    ap (λ n. walk known.args.pages.now n known.args.i) known.if-n-eq0.is in
+  known.end-out ∙ sym (append-nil known.args.out.old) ∙ ap (λ q. known.args.out.old ++ q) (sym w0)
+
+pub walk_into-returns-then-i-len {𝓁} : walk_into-returns-then-i-len-goal {𝓁}
+walk_into-returns-then-i-len known =
+  let w0 = walk-none known.args.pages.now known.args.n known.args.i (grind (known.if-i-len.is, known.len.ensures.value)) in
+  known.end-out ∙ sym (append-nil known.args.out.old) ∙ ap (λ q. known.args.out.old ++ q) (sym w0)
+
+pub walk_into-loop-j-init {𝓁} : walk_into-loop-j-init-goal {𝓁}
+walk_into-loop-j-init known = (grind (append-nil known.args.out.old), grind)
+
+pub walk_into-loop-j-preserved {𝓁} : walk_into-loop-j-preserved-goal {𝓁}
+walk_into-loop-j-preserved known =
+  let inv = known.loop-j.invariant in
+  let m = known.in-Leaf.field-0 in
+  let tn = take_next m known.loop-j.j {x = known.element-value.value} (grind (known.element-value.is, known.deref.ensures.value)) in
+  (grind (inv.0, known.push.ensures.value, known.copy_pair.ensures.value, known.j.is, tn, append_assoc),
+   grind (known.j.is, known.loop-j-test.is, known.len-in-Leaf.ensures.value))
+
+pub walk_into-loop-j-in-Branch-init {𝓁} : walk_into-loop-j-in-Branch-init-goal {𝓁}
+walk_into-loop-j-in-Branch-init known = (grind (append-nil known.args.out.old), grind)
+
+pub walk_into-loop-j-in-Branch-preserved {𝓁} : walk_into-loop-j-in-Branch-preserved-goal {𝓁}
+walk_into-loop-j-in-Branch-preserved known =
+  let inv = known.loop-j-in-Branch.invariant in
+  let es = known.in-Branch.field-0 in
+  let e = known.element-value.value in
+  let f : ℕ → Map = λ c. walk known.args.pages.now (known.args.n - 1) c in
+  let tn = take_next es known.loop-j-in-Branch.j {x = e} (grind (known.element-value.is, known.deref-in-Branch.ensures.value)) in
+  let ws = walks-snoc f (take known.loop-j-in-Branch.j es) e in
+  (grind (inv.0, known.walk_into.ensures.value, known.j.is, tn, ws, append_assoc),
+   grind (known.j.is, known.loop-j-in-Branch-test.is, known.len-in-Branch.ensures.value))
+
+pub walk_into-returns {𝓁} : walk_into-returns-goal {𝓁}
+walk_into-returns known =
+  let pg = known.args.pages.now in
+  let ns : known.args.n ≡ suc (known.args.n - 1) = grind (known.if-n-eq0.is) in
+  elim known.match-pages.branch [
+    inl w ↦
+      let inv = w.loop-j.invariant in
+      let m = w.in-Leaf.field-0 in
+      let wl = walk-leaf pg (known.args.n - 1) known.args.i m (grind (known.element-pages.is, w.in-Leaf.is)) in
+      let tk = take_of_length-le m {i = w.loop-j.j} (grind (w.loop-j-test.is, w.len-in-Leaf.ensures.value)) in
+      grind (known.end-out, w.out-is, inv.0, tk, wl, ns)
+  | inr w ↦
+      let inv = w.loop-j-in-Branch.invariant in
+      let es = w.in-Branch.field-0 in
+      let wb = walk-branch pg (known.args.n - 1) known.args.i es (grind (known.element-pages.is, w.in-Branch.is)) in
+      let tk = take_of_length-le es {i = w.loop-j-in-Branch.j} (grind (w.loop-j-in-Branch-test.is, w.len-in-Branch.ensures.value)) in
+      grind (known.end-out, w.out-is, inv.0, tk, wb, ns)
+  ]
+
+pub put_u64-loop-j-preserved {𝓁} : put_u64-loop-j-preserved-goal {𝓁}
+put_u64-loop-j-preserved known =
+  let inv = known.loop-j.invariant in
+  let x = known.loop-j.x in
+  let k : 8 - known.loop-j.j ≡ suc (8 - known.j.result) = grind (known.j.is, known.loop-j-test.is) in
+  let st : le (8 - known.loop-j.j) x ≡ (x % 256) ∷ le (8 - known.j.result) (x / 256) =
+    ap (λ n. le n x) k in
+  (grind (inv.0, st, known.push.ensures.value, known.x.is, append_assoc),
+   grind (known.j.is, known.loop-j-test.is))
+
+pub put_u64-returns {𝓁} : put_u64-returns-goal {𝓁}
+put_u64-returns known =
+  let inv = known.loop-j.invariant in
+  let z : 8 - known.loop-j.j ≡ 0 = grind (known.loop-j-test.is, inv.1) in
+  let e : le (8 - known.loop-j.j) known.loop-j.x ≡ [] = ap (λ n. le n known.loop-j.x) z in
+  known.end-out ∙ sym (append-nil known.loop-j.out) ∙ ap (λ q. known.loop-j.out ++ q) (sym e) ∙ inv.0
+
+pub put_bytes-loop-i-init {𝓁} : put_bytes-loop-i-init-goal {𝓁}
+put_bytes-loop-i-init known = (grind (known.put_u64.ensures.value, known.len.ensures.value, append-nil), grind)
+
+pub put_bytes-loop-i-preserved {𝓁} : put_bytes-loop-i-preserved-goal {𝓁}
+put_bytes-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  (grind (inv.0, known.push.ensures.value, known.i.is, take_next known.args.s.now known.loop-i.i known.element-s.is, append_assoc),
+   grind (known.i.is, known.loop-i-test.is, known.len-2.ensures.value))
+
+pub put_bytes-returns {𝓁} : put_bytes-returns-goal {𝓁}
+put_bytes-returns known =
+  let inv = known.loop-i.invariant in
+  let tk = take_of_length-le known.args.s.now {i = known.loop-i.i} (grind (known.loop-i-test.is, known.len-2.ensures.value)) in
+  grind (known.end-out, inv.0, tk, append_assoc)
+
+pub put_pages-loop-i-preserved {𝓁} : put_pages-loop-i-preserved-goal {𝓁}
+put_pages-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let dn = drop_next known.args.pages.now known.loop-i.i known.element-pages.is in
+  grind (inv, dn, known.put_page.ensures.value, known.i.is, append_assoc)
+
+pub put_pages-returns {𝓁} : put_pages-returns-goal {𝓁}
+put_pages-returns known =
+  let dz = drop_of_length-le known.args.pages.now {i = known.loop-i.i} (grind (known.loop-i-test.is, known.len.ensures.value)) in
+  grind (known.end-out, known.loop-i.invariant, dz, append-nil known.loop-i.out)
+
+pub fnv64-loop-i-preserved {𝓁} : fnv64-loop-i-preserved-goal {𝓁}
+fnv64-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let dn = drop_next known.args.bs.now known.loop-i.i known.element-bs.is in
+  (grind (inv.0, dn, known.wrapping_mul-h.ensures.value, known.i.is),
+   grind (known.i.is, known.loop-i-test.is, known.len.ensures.value))
+
+pub put_page-loop-i-init {𝓁} : put_page-loop-i-init-goal {𝓁}
+put_page-loop-i-init known =
+  (grind (known.push.ensures.value, known.put_u64.ensures.value, known.len.ensures.value, append_assoc, append-nil), grind)
+
+pub put_page-loop-i-preserved {𝓁} : put_page-loop-i-preserved-goal {𝓁}
+put_page-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let m = known.in-Leaf.field-0 in
+  let e = known.element-value.value in
+  let g1 : get_elem? m known.loop-i.i ≡ Some e = grind (known.element-value.is, known.deref.ensures.value) in
+  let g2 : get_elem? m known.loop-i.i ≡ Some known.element-value-2.value =
+    grind (known.element-value-2.is, known.deref-in-Leaf-2.ensures.value) in
+  let ee : known.element-value-2.value ≡ e = grind (g1, g2) in
+  let tn = take_next m known.loop-i.i g1 in
+  let es = encpairs-snoc (take known.loop-i.i m) e in
+  (grind (inv.0, known.put_bytes.ensures.value, known.put_bytes-in-Leaf.ensures.value, known.deref-in-Leaf.ensures.value,
+     known.deref-in-Leaf-3.ensures.value, ee, tn, es, known.i.is, append_assoc),
+   grind (known.i.is, known.loop-i-test.is, known.len-in-Leaf.ensures.value))
+
+pub put_page-loop-i-in-Branch-init {𝓁} : put_page-loop-i-in-Branch-init-goal {𝓁}
+put_page-loop-i-in-Branch-init known =
+  (grind (known.push-in-Branch.ensures.value, known.put_u64-in-Branch.ensures.value, known.len-in-Branch.ensures.value,
+     append_assoc, append-nil), grind)
+
+pub put_page-loop-i-in-Branch-preserved {𝓁} : put_page-loop-i-in-Branch-preserved-goal {𝓁}
+put_page-loop-i-in-Branch-preserved known =
+  let inv = known.loop-i-in-Branch.invariant in
+  let es = known.in-Branch.field-0 in
+  let e = known.element-value.value in
+  let g1 : get_elem? es known.loop-i-in-Branch.i ≡ Some e = grind (known.element-value.is, known.deref-in-Branch.ensures.value) in
+  let g2 : get_elem? es known.loop-i-in-Branch.i ≡ Some known.element-value-2.value =
+    grind (known.element-value-2.is, known.deref-in-Branch-3.ensures.value) in
+  let ee : known.element-value-2.value ≡ e = grind (g1, g2) in
+  let tn = take_next es known.loop-i-in-Branch.i g1 in
+  let en = encents-snoc (take known.loop-i-in-Branch.i es) e in
+  (grind (inv.0, known.put_bytes-in-Branch.ensures.value, known.put_u64-in-Branch-2.ensures.value,
+     known.deref-in-Branch-2.ensures.value, ee, tn, en, known.i.is, append_assoc),
+   grind (known.i.is, known.loop-i-in-Branch-test.is, known.len-in-Branch-2.ensures.value))
+
+pub put_page-returns {𝓁} : put_page-returns-goal {𝓁}
+put_page-returns known =
+  elim known.match-p.branch [
+    inl w ↦
+      let inv = w.loop-i.invariant in
+      let m = w.in-Leaf.field-0 in
+      let tk = take_of_length-le m {i = w.loop-i.i} (grind (w.loop-i-test.is, w.len-in-Leaf.ensures.value)) in
+      grind (known.end-out, w.out-is, inv.0, tk, w.in-Leaf.is, append_assoc)
+  | inr w ↦
+      let inv = w.loop-i-in-Branch.invariant in
+      let es = w.in-Branch.field-0 in
+      let tk = take_of_length-le es {i = w.loop-i-in-Branch.i} (grind (w.loop-i-in-Branch-test.is, w.len-in-Branch-2.ensures.value)) in
+      grind (known.end-out, w.out-is, inv.0, tk, w.in-Branch.is, append_assoc)
+  ]
+
+pub get_u64-returns-clause-reads {𝓁} : get_u64-returns-clause-reads-goal {𝓁}
+get_u64-returns-clause-reads known =
+  let r = rd8-at known.args.bs.now known.args.pos known.element-bs.value known.element-bs-2.value known.element-bs-3.value
+    known.element-bs-4.value known.element-bs-5.value known.element-bs-6.value known.element-bs-7.value
+    known.element-bs-8.value known.element-bs.is known.element-bs-2.is known.element-bs-3.is known.element-bs-4.is
+    known.element-bs-5.is known.element-bs-6.is known.element-bs-7.is known.element-bs-8.is in
+  grind (r, known.v.is, known.b0.is, known.b1.is, known.b2.is, known.b3.is, known.b4.is, known.b5.is, known.b6.is,
+    known.b7.is)
+
+pub get_bytes-loop-i-preserved {𝓁} : get_bytes-loop-i-preserved-goal {𝓁}
+get_bytes-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let bs = known.args.bs.now in
+  let p = known.in-Some.field-0.1 in
+  let g : get_elem? (drop p bs) known.loop-i.i ≡ Some known.element-bs.value =
+    at-drop bs p known.loop-i.i ∙ known.element-bs.is in
+  (grind (inv.0, known.push.ensures.value, known.i.is, take_next (drop p bs) known.loop-i.i g),
+   grind (known.i.is, known.loop-i-test.is))
+
+pub get_bytes-returns-clause-reads {𝓁} : get_bytes-returns-clause-reads-goal {𝓁}
+get_bytes-returns-clause-reads known =
+  let inv = known.loop-i.invariant in
+  let bs = known.args.bs.now in
+  let x = known.in-Some.field-0.0 in
+  let p = known.in-Some.field-0.1 in
+  let r8 : rd 8 (drop known.args.pos bs) ≡ Some (x, drop p bs) = grind (known.get_u64.ensures.reads, known.in-Some.is) in
+  let pl : p ≤ length bs = grind (known.get_u64.ensures.fits, known.in-Some.is) in
+  let xl : x ≤ length (drop p bs) = grind (known.if-x-len.is, known.len.ensures.value, length-drop p bs, pl) in
+  let nx : known.n.result ≡ x = grind (known.n.is) in
+  let ot : known.loop-i.out ≡ take x (drop p bs) = grind (inv.0, inv.1, known.loop-i-test.is, nx) in
+  grind (r8, xl, ot, nx, drop-drop x p bs)
+
+pub get_pairs-loop-c-init {𝓁} : get_pairs-loop-c-init-goal {𝓁}
+get_pairs-loop-c-init known =
+  (grind (known.new-acc.ensures.value), grind, known.requires)
+
+pub get_pairs-get_bytes-requires {𝓁} : get_pairs-get_bytes-requires-goal {𝓁}
+get_pairs-get_bytes-requires known = known.loop-c.invariant.2
+
+pub get_pairs-returns-in-None-clause-fits {𝓁} : get_pairs-returns-in-None-clause-fits-goal {𝓁}
+get_pairs-returns-in-None-clause-fits known = tt
+
+pub get_pairs-overflow_add-c {𝓁} : get_pairs-overflow_add-c-goal {𝓁}
+get_pairs-overflow_add-c known = grind (known.loop-c-test.is, known.ranges.n)
+
+pub get_pairs-loop-c-smaller {𝓁} : get_pairs-loop-c-smaller-goal {𝓁}
+get_pairs-loop-c-smaller known = grind (known.loop-c-test.is, known.c.is)
+
+pub get_pairs-returns-clause-reads {𝓁} : get_pairs-returns-clause-reads-goal {𝓁}
+get_pairs-returns-clause-reads known =
+  let inv = known.loop-c.invariant in
+  let z : known.args.n - known.loop-c.c ≡ 0 = grind (known.loop-c-test.is, inv.1) in
+  grind (inv.0, z, append-nil known.loop-c.acc)
+
+pub get_pairs-returns-clause-fits {𝓁} : get_pairs-returns-clause-fits-goal {𝓁}
+get_pairs-returns-clause-fits known = known.loop-c.invariant.2
+
+pub get_pairs-returns-in-None-clause-reads {𝓁} : get_pairs-returns-in-None-clause-reads-goal {𝓁}
+get_pairs-returns-in-None-clause-reads known =
+  let inv = known.loop-c.invariant in
+  let bs = known.args.bs.now in
+  let sm : known.args.n - known.loop-c.c ≡ suc (known.args.n - (known.loop-c.c + 1)) = grind (known.loop-c-test.is) in
+  let r0 : rdb (drop known.loop-c.p bs) ≡ None = grind (known.get_bytes.ensures.reads, known.in-None.is) in
+  grind (inv.0, sm, dpairs-fail1 (known.args.n - (known.loop-c.c + 1)) (drop known.loop-c.p bs) r0)
+
+pub get_pairs-get_bytes-2-requires {𝓁} : get_pairs-get_bytes-2-requires-goal {𝓁}
+get_pairs-get_bytes-2-requires known = grind (known.get_bytes.ensures.fits, known.in-Some.is)
+
+pub get_pairs-returns-in-None-2-clause-fits {𝓁} : get_pairs-returns-in-None-2-clause-fits-goal {𝓁}
+get_pairs-returns-in-None-2-clause-fits known = tt
+
+pub get_pairs-returns-in-None-2-clause-reads {𝓁} : get_pairs-returns-in-None-2-clause-reads-goal {𝓁}
+get_pairs-returns-in-None-2-clause-reads known =
+  let inv = known.loop-c.invariant in
+  let bs = known.args.bs.now in
+  let a = known.in-Some.field-0 in
+  let sm : known.args.n - known.loop-c.c ≡ suc (known.args.n - (known.loop-c.c + 1)) = grind (known.loop-c-test.is) in
+  let r0 : rdb (drop known.loop-c.p bs) ≡ Some (a.0, drop a.1 bs) = grind (known.get_bytes.ensures.reads, known.in-Some.is) in
+  let r1 : rdb (drop a.1 bs) ≡ None = grind (known.get_bytes-2.ensures.reads, known.in-None-get_bytes.is) in
+  grind (inv.0, sm, dpairs-fail2 (known.args.n - (known.loop-c.c + 1)) (drop known.loop-c.p bs) (drop a.1 bs) a.0 r0 r1)
+
+pub get_pairs-loop-c-preserved {𝓁} : get_pairs-loop-c-preserved-goal {𝓁}
+get_pairs-loop-c-preserved known =
+  let inv = known.loop-c.invariant in
+  let bs = known.args.bs.now in
+  let a = known.in-Some.field-0 in
+  let b = known.in-Some-get_bytes.field-0 in
+  let m = known.args.n - known.c.result in
+  let sm : known.args.n - known.loop-c.c ≡ suc m = grind (known.loop-c-test.is, known.c.is) in
+  let r0 : rdb (drop known.loop-c.p bs) ≡ Some (a.0, drop a.1 bs) = grind (known.get_bytes.ensures.reads, known.in-Some.is) in
+  let r1 : rdb (drop a.1 bs) ≡ Some (b.0, drop b.1 bs) = grind (known.get_bytes-2.ensures.reads, known.in-Some-get_bytes.is) in
+  let st = dpairs-step m (drop known.loop-c.p bs) (drop a.1 bs) (drop b.1 bs) a.0 b.0 r0 r1 in
+  let oc = ocase-cons (dpairs m (drop b.1 bs)) known.loop-c.acc (a.0, b.0) in
+  (inv.0 ∙ ap (λ n. ocase {B = Option (Map × Bytes)} (dpairs n (drop known.loop-c.p bs)) None (λ z. Some (known.loop-c.acc ++ z.0, z.1))) sm
+     ∙ ap (λ q. ocase {B = Option (Map × Bytes)} q None (λ z. Some (known.loop-c.acc ++ z.0, z.1))) st ∙ oc
+     ∙ ap (λ q. ocase {B = Option (Map × Bytes)} (dpairs m (drop b.1 bs)) None (λ z. Some (q ++ z.0, z.1))) (sym known.push.ensures.value),
+   grind (known.c.is, known.loop-c-test.is),
+   grind (known.get_bytes-2.ensures.fits, known.in-Some-get_bytes.is))
+
+pub get_entries-loop-c-init {𝓁} : get_entries-loop-c-init-goal {𝓁}
+get_entries-loop-c-init known =
+  (grind (known.new-acc.ensures.value), grind, known.requires)
+
+pub get_entries-get_bytes-requires {𝓁} : get_entries-get_bytes-requires-goal {𝓁}
+get_entries-get_bytes-requires known = known.loop-c.invariant.2
+
+pub get_entries-returns-in-None-clause-fits {𝓁} : get_entries-returns-in-None-clause-fits-goal {𝓁}
+get_entries-returns-in-None-clause-fits known = tt
+
+pub get_entries-overflow_add-c {𝓁} : get_entries-overflow_add-c-goal {𝓁}
+get_entries-overflow_add-c known = grind (known.loop-c-test.is, known.ranges.n)
+
+pub get_entries-loop-c-smaller {𝓁} : get_entries-loop-c-smaller-goal {𝓁}
+get_entries-loop-c-smaller known = grind (known.loop-c-test.is, known.c.is)
+
+pub get_entries-returns-clause-reads {𝓁} : get_entries-returns-clause-reads-goal {𝓁}
+get_entries-returns-clause-reads known =
+  let inv = known.loop-c.invariant in
+  let z : known.args.n - known.loop-c.c ≡ 0 = grind (known.loop-c-test.is, inv.1) in
+  grind (inv.0, z, append-nil known.loop-c.acc)
+
+pub get_entries-returns-clause-fits {𝓁} : get_entries-returns-clause-fits-goal {𝓁}
+get_entries-returns-clause-fits known = known.loop-c.invariant.2
+
+pub get_entries-returns-in-None-clause-reads {𝓁} : get_entries-returns-in-None-clause-reads-goal {𝓁}
+get_entries-returns-in-None-clause-reads known =
+  let inv = known.loop-c.invariant in
+  let bs = known.args.bs.now in
+  let sm : known.args.n - known.loop-c.c ≡ suc (known.args.n - (known.loop-c.c + 1)) = grind (known.loop-c-test.is) in
+  let r0 : rdb (drop known.loop-c.p bs) ≡ None = grind (known.get_bytes.ensures.reads, known.in-None.is) in
+  grind (inv.0, sm, dents-fail1 (known.args.n - (known.loop-c.c + 1)) (drop known.loop-c.p bs) r0)
+
+pub get_entries-get_u64-requires {𝓁} : get_entries-get_u64-requires-goal {𝓁}
+get_entries-get_u64-requires known = grind (known.get_bytes.ensures.fits, known.in-Some.is)
+
+pub get_entries-returns-in-None-2-clause-fits {𝓁} : get_entries-returns-in-None-2-clause-fits-goal {𝓁}
+get_entries-returns-in-None-2-clause-fits known = tt
+
+pub get_entries-returns-in-None-2-clause-reads {𝓁} : get_entries-returns-in-None-2-clause-reads-goal {𝓁}
+get_entries-returns-in-None-2-clause-reads known =
+  let inv = known.loop-c.invariant in
+  let bs = known.args.bs.now in
+  let a = known.in-Some.field-0 in
+  let sm : known.args.n - known.loop-c.c ≡ suc (known.args.n - (known.loop-c.c + 1)) = grind (known.loop-c-test.is) in
+  let r0 : rdb (drop known.loop-c.p bs) ≡ Some (a.0, drop a.1 bs) = grind (known.get_bytes.ensures.reads, known.in-Some.is) in
+  let r1 : rd 8 (drop a.1 bs) ≡ None = grind (known.get_u64.ensures.reads, known.in-None-get_u64.is) in
+  grind (inv.0, sm, dents-fail2 (known.args.n - (known.loop-c.c + 1)) (drop known.loop-c.p bs) (drop a.1 bs) a.0 r0 r1)
+
+pub get_entries-loop-c-preserved {𝓁} : get_entries-loop-c-preserved-goal {𝓁}
+get_entries-loop-c-preserved known =
+  let inv = known.loop-c.invariant in
+  let bs = known.args.bs.now in
+  let a = known.in-Some.field-0 in
+  let b = known.in-Some-get_u64.field-0 in
+  let m = known.args.n - known.c.result in
+  let sm : known.args.n - known.loop-c.c ≡ suc m = grind (known.loop-c-test.is, known.c.is) in
+  let r0 : rdb (drop known.loop-c.p bs) ≡ Some (a.0, drop a.1 bs) = grind (known.get_bytes.ensures.reads, known.in-Some.is) in
+  let r1 : rd 8 (drop a.1 bs) ≡ Some (b.0, drop b.1 bs) = grind (known.get_u64.ensures.reads, known.in-Some-get_u64.is) in
+  let st = dents-step m (drop known.loop-c.p bs) (drop a.1 bs) (drop b.1 bs) a.0 b.0 r0 r1 in
+  let oc = ocase-cons (dents m (drop b.1 bs)) known.loop-c.acc (a.0, b.0) in
+  (inv.0 ∙ ap (λ n. ocase {B = Option (Entries × Bytes)} (dents n (drop known.loop-c.p bs)) None (λ z. Some (known.loop-c.acc ++ z.0, z.1))) sm
+     ∙ ap (λ q. ocase {B = Option (Entries × Bytes)} q None (λ z. Some (known.loop-c.acc ++ z.0, z.1))) st ∙ oc
+     ∙ ap (λ q. ocase {B = Option (Entries × Bytes)} (dents m (drop b.1 bs)) None (λ z. Some (q ++ z.0, z.1))) (sym known.push.ensures.value),
+   grind (known.c.is, known.loop-c-test.is),
+   grind (known.get_u64.ensures.fits, known.in-Some-get_u64.is))
+
+pub get_pages-loop-c-init {𝓁} : get_pages-loop-c-init-goal {𝓁}
+get_pages-loop-c-init known =
+  (grind (known.new-acc.ensures.value), grind, known.requires)
+
+pub get_pages-get_page-requires {𝓁} : get_pages-get_page-requires-goal {𝓁}
+get_pages-get_page-requires known = known.loop-c.invariant.2
+
+pub get_pages-returns-in-None-clause-fits {𝓁} : get_pages-returns-in-None-clause-fits-goal {𝓁}
+get_pages-returns-in-None-clause-fits known = tt
+
+pub get_pages-overflow_add-c {𝓁} : get_pages-overflow_add-c-goal {𝓁}
+get_pages-overflow_add-c known = grind (known.loop-c-test.is, known.ranges.n)
+
+pub get_pages-loop-c-smaller {𝓁} : get_pages-loop-c-smaller-goal {𝓁}
+get_pages-loop-c-smaller known = grind (known.loop-c-test.is, known.c.is)
+
+pub get_pages-returns-clause-reads {𝓁} : get_pages-returns-clause-reads-goal {𝓁}
+get_pages-returns-clause-reads known =
+  let inv = known.loop-c.invariant in
+  let z : known.args.n - known.loop-c.c ≡ 0 = grind (known.loop-c-test.is, inv.1) in
+  grind (inv.0, z, append-nil known.loop-c.acc)
+
+pub get_pages-returns-clause-fits {𝓁} : get_pages-returns-clause-fits-goal {𝓁}
+get_pages-returns-clause-fits known = known.loop-c.invariant.2
+
+pub get_pages-returns-in-None-clause-reads {𝓁} : get_pages-returns-in-None-clause-reads-goal {𝓁}
+get_pages-returns-in-None-clause-reads known =
+  let inv = known.loop-c.invariant in
+  let bs = known.args.bs.now in
+  let sm : known.args.n - known.loop-c.c ≡ suc (known.args.n - (known.loop-c.c + 1)) = grind (known.loop-c-test.is) in
+  let r0 : dpage (drop known.loop-c.p bs) ≡ None = grind (known.get_page.ensures.reads, known.in-None.is) in
+  grind (inv.0, sm, dpages-fail (known.args.n - (known.loop-c.c + 1)) (drop known.loop-c.p bs) r0)
+
+pub get_pages-loop-c-preserved {𝓁} : get_pages-loop-c-preserved-goal {𝓁}
+get_pages-loop-c-preserved known =
+  let inv = known.loop-c.invariant in
+  let bs = known.args.bs.now in
+  let a = known.in-Some.field-0 in
+  let m = known.args.n - known.c.result in
+  let sm : known.args.n - known.loop-c.c ≡ suc m = grind (known.loop-c-test.is, known.c.is) in
+  let r0 : dpage (drop known.loop-c.p bs) ≡ Some (a.0, drop a.1 bs) = grind (known.get_page.ensures.reads, known.in-Some.is) in
+  let st = dpages-step m (drop known.loop-c.p bs) (drop a.1 bs) a.0 r0 in
+  let oc = ocase-cons (dpages m (drop a.1 bs)) known.loop-c.acc a.0 in
+  (inv.0 ∙ ap (λ n. ocase {B = Option (Pages × Bytes)} (dpages n (drop known.loop-c.p bs)) None (λ z. Some (known.loop-c.acc ++ z.0, z.1))) sm
+     ∙ ap (λ q. ocase {B = Option (Pages × Bytes)} q None (λ z. Some (known.loop-c.acc ++ z.0, z.1))) st ∙ oc
+     ∙ ap (λ q. ocase {B = Option (Pages × Bytes)} (dpages m (drop a.1 bs)) None (λ z. Some (q ++ z.0, z.1))) (sym known.push.ensures.value),
+   grind (known.c.is, known.loop-c-test.is),
+   grind (known.get_page.ensures.fits, known.in-Some.is))
+
+pub get_page-returns-clause-reads {𝓁} : get_page-returns-clause-reads-goal {𝓁}
+get_page-returns-clause-reads known =
+  let bs = known.args.bs.now in
+  let pos = known.args.pos in
+  let t = known.element-bs.value in
+  let dp : drop pos bs ≡ t ∷ drop (pos + 1) bs = drop_next bs pos known.element-bs.is in
+  elim known.if-t-eq0.branch [
+    inl w ↦
+      let x = w.in-Some.field-0 in
+      let r8 : rd 8 (drop (pos + 1) bs) ≡ Some (x.0, drop x.1 bs) = grind (w.get_u64.ensures.reads, w.in-Some.is) in
+      let d0 : dpage (drop pos bs) ≡ ocase {B = Option (Page × Bytes)} (dpairs x.0 (drop x.1 bs)) None (λ y. Some (Leaf y.0, y.1)) =
+        ap dpage (dp ∙ ap (λ q. q ∷ drop (pos + 1) bs) w.if-t-eq0.is) ∙ dpage-leaf (drop (pos + 1) bs) ∙
+        ap (λ o. ocase {B = Option (Page × Bytes)} o None (λ x. ocase {B = Option (Page × Bytes)} (dpairs x.0 x.1) None (λ y. Some (Leaf y.0, y.1)))) r8 in
+      elim w.match-get_pairs.branch [
+        inl v ↦
+          let y = v.in-Some-get_pairs.field-0 in
+          let dq : dpairs x.0 (drop x.1 bs) ≡ Some (y.0, drop y.1 bs) = grind (w.get_pairs.ensures.reads, v.in-Some-get_pairs.is) in
+          grind (w.value-is, v.value-2-is, d0, dq)
+      | inr v ↦
+          let dq : dpairs x.0 (drop x.1 bs) ≡ None = grind (w.get_pairs.ensures.reads, v.in-None-get_pairs.is) in
+          grind (w.value-is, v.value-2-is, d0, dq)
+      ]
+  | inr w ↦ elim w.if-t-eq1.branch [
+      inl u ↦
+        let x = u.in-Some-get_u64.field-0 in
+        let r8 : rd 8 (drop (pos + 1) bs) ≡ Some (x.0, drop x.1 bs) = grind (u.get_u64-then-t-eq1.ensures.reads, u.in-Some-get_u64.is) in
+        let d0 : dpage (drop pos bs) ≡ ocase {B = Option (Page × Bytes)} (dents x.0 (drop x.1 bs)) None (λ y. Some (Branch y.0, y.1)) =
+          ap dpage (dp ∙ ap (λ q. q ∷ drop (pos + 1) bs) u.if-t-eq1.is) ∙ dpage-branch (drop (pos + 1) bs) ∙
+          ap (λ o. ocase {B = Option (Page × Bytes)} o None (λ x. ocase {B = Option (Page × Bytes)} (dents x.0 x.1) None (λ y. Some (Branch y.0, y.1)))) r8 in
+        elim u.match-get_entries.branch [
+          inl v ↦
+            let y = v.in-Some-get_entries.field-0 in
+            let dq : dents x.0 (drop x.1 bs) ≡ Some (y.0, drop y.1 bs) = grind (u.get_entries.ensures.reads, v.in-Some-get_entries.is) in
+            grind (w.value-is, u.value-is, v.value-2-is, d0, dq)
+        | inr v ↦
+            let dq : dents x.0 (drop x.1 bs) ≡ None = grind (u.get_entries.ensures.reads, v.in-None-get_entries.is) in
+            grind (w.value-is, u.value-is, v.value-2-is, d0, dq)
+        ]
+    | inr u ↦
+        let d0 : dpage (drop pos bs) ≡ None = ap dpage dp ∙ dpage-other t (drop (pos + 1) bs) w.if-t-eq0.is u.if-t-eq1.is in
+        grind (w.value-is, u.value-is, d0)
+    ]
+  ]
+
+pub pairs_sorted-returns-then-not-key_before {𝓁} : pairs_sorted-returns-then-not-key_before-goal {𝓁}
+pairs_sorted-returns-then-not-key_before known =
+  let m = known.args.m.now in
+  let a = known.element-m.value in
+  let b = known.element-m-2.value in
+  let dd = drop2 m known.loop-i.i a b known.element-m.is known.element-m-2.is in
+  let bf : before a.0 b.0 ≡ false = grind (known.key_before.ensures.value, known.deref.ensures.value, known.deref-2.ensures.value,
+    known.if-not-key_before.is) in
+  sym (sym known.loop-i.invariant.0 ∙ ap sorted dd ∙ sorted-step a b (drop (known.loop-i.i + 2) m) ∙ grind (bf))
+
+pub pairs_sorted-loop-i-preserved {𝓁} : pairs_sorted-loop-i-preserved-goal {𝓁}
+pairs_sorted-loop-i-preserved known =
+  let m = known.args.m.now in
+  let a = known.element-m.value in
+  let b = known.element-m-2.value in
+  let dd = drop2 m known.loop-i.i a b known.element-m.is known.element-m-2.is in
+  let d1 : drop known.i.result m ≡ b ∷ drop (known.loop-i.i + 2) m =
+    ap (λ n. drop n m) known.i.is ∙ drop_next m (known.loop-i.i + 1) known.element-m-2.is ∙
+    ap (λ n. b ∷ drop n m) (grind) in
+  let bt : before a.0 b.0 ≡ true = grind (known.key_before.ensures.value, known.deref.ensures.value, known.deref-2.ensures.value,
+    known.if-not-key_before.is) in
+  (ap sorted d1 ∙ sym (sorted-step a b (drop (known.loop-i.i + 2) m) ∙ grind (bt)) ∙ sym (ap sorted dd) ∙ known.loop-i.invariant.0,
+   inr (grind (known.i.is, known.loop-i-test.is, known.len.ensures.value)))
+
+pub pairs_sorted-returns {𝓁} : pairs_sorted-returns-goal {𝓁}
+pairs_sorted-returns known =
+  let m = known.args.m.now in
+  let sh = sorted-short (drop known.loop-i.i m) (grind (length-drop known.loop-i.i m, known.loop-i-test.is, known.len.ensures.value)) in
+  sym (sym known.loop-i.invariant.0 ∙ sh)
+
+pub pairs_bounded-returns-then-not-key_within {𝓁} : pairs_bounded-returns-then-not-key_within-goal {𝓁}
+pairs_bounded-returns-then-not-key_within known =
+  let m = known.args.m.now in
+  let dn = drop_next m known.loop-i.i known.element-m.is in
+  grind (known.loop-i.invariant.0, dn, known.key_within.ensures.value, known.deref.ensures.value, known.if-not-key_within.is)
+
+pub pairs_bounded-loop-i-preserved {𝓁} : pairs_bounded-loop-i-preserved-goal {𝓁}
+pairs_bounded-loop-i-preserved known =
+  let m = known.args.m.now in
+  let dn = drop_next m known.loop-i.i known.element-m.is in
+  (grind (known.loop-i.invariant.0, dn, known.key_within.ensures.value, known.deref.ensures.value, known.if-not-key_within.is,
+     known.i.is),
+   grind (known.i.is, known.loop-i-test.is, known.len.ensures.value))
+
+pub copy_pairs-loop-i-preserved {𝓁} : copy_pairs-loop-i-preserved-goal {𝓁}
+copy_pairs-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  (grind (inv.0, known.push.ensures.value, known.i.is, known.copy_pair.ensures.value,
+     take_next known.args.m.now known.loop-i.i known.element-m.is),
+   grind (known.i.is, known.loop-i-test.is, known.len.ensures.value))
+
+pub copy_pairs-returns {𝓁} : copy_pairs-returns-goal {𝓁}
+copy_pairs-returns known =
+  known.loop-i.invariant.0 ∙ take_of_length-le known.args.m.now {i = known.loop-i.i} (grind (known.loop-i-test.is, known.len.ensures.value))
+
+pub check_kids-returns-then-not-fits {𝓁} : check_kids-returns-then-not-fits-goal {𝓁}
+check_kids-returns-then-not-fits known =
+  let inv = known.loop-j.invariant in
+  let es = known.args.es.now in
+  let hi = known.args.hi.now in
+  let low = known.loop-j.low in
+  let F = kid known.args.pages.now known.args.n known.args.i in
+  let d = known.element-es.value in
+  let ee = has_some es known.loop-j.j inv.1 in
+  let dd = drop2 es known.loop-j.j ee.0 d ee.1 known.element-es.is in
+  let nx : known.copy_bytes-next.result ≡ d.0 = grind (known.copy_bytes-next.ensures.value, known.deref.ensures.value) in
+  let fv : known.after-if-key_before.fits ≡ (before low d.0 && under hi d.0) =
+    elim known.after-if-key_before.branch [
+      inl w ↦ elim w.match-hi.branch [
+          inl q ↦ grind (w.fits-is, w.if-key_before.is, known.key_before.ensures.value, known.deref-2.ensures.value,
+            known.deref-3.ensures.value, nx, w.if-key_before-then-key_before.is, q.value-is,
+            q.key_before-in-Some.ensures.value, q.deref-in-Some.ensures.value, q.deref-in-Some-2.ensures.value, q.in-Some.is)
+        | inr q ↦ grind (w.fits-is, w.if-key_before.is, known.key_before.ensures.value, known.deref-2.ensures.value,
+            known.deref-3.ensures.value, nx, q.in-None.is)
+        ]
+    | inr w ↦ elim w.not-then-key_before.branch [
+          inl q ↦ grind (w.fits-is, q.if-key_before.is, known.key_before.ensures.value, known.deref-2.ensures.value,
+            known.deref-3.ensures.value, nx)
+        | inr q ↦ elim q.match-hi.branch [
+              inl z ↦ grind (w.fits-is, q.if-key_before.is, known.key_before.ensures.value, known.deref-2.ensures.value,
+                known.deref-3.ensures.value, nx, q.if-key_before-then-key_before.is, z.value-is,
+                z.key_before-in-Some.ensures.value, z.deref-in-Some.ensures.value, z.deref-in-Some-2.ensures.value, z.in-Some.is)
+            | inr z ↦ absurd (grind (q.if-key_before-then-key_before.is, z.value-is))
+            ]
+        ]
+    ] in
+  let kf = kids-fail-fit F low hi ee.0 d (drop (known.loop-j.j + 2) es) (sym fv ∙ known.if-not-fits.is) in
+  sym (inv.0 ∙ ap (λ q. both (Some known.loop-j.acc) (kids F low hi q)) dd ∙ ap (λ q. both (Some known.loop-j.acc) q) kf)
+
+pub check_kids-returns-then-es-i {𝓁} : check_kids-returns-then-es-i-goal {𝓁}
+check_kids-returns-then-es-i known =
+  let inv = known.loop-j.invariant in
+  let es = known.args.es.now in
+  let F = kid known.args.pages.now known.args.n known.args.i in
+  let e = known.element-es-2.value in
+  let d = known.element-es.value in
+  let dd = drop2 es known.loop-j.j e d known.element-es-2.is known.element-es.is in
+  let ko = kid-out known.args.pages.now known.args.n known.args.i e.1 known.loop-j.low (Some d.0) known.if-es-i.is in
+  let kf = kids-fail-kid F known.loop-j.low known.args.hi.now e d (drop (known.loop-j.j + 2) es) ko in
+  sym (inv.0 ∙ ap (λ q. both (Some known.loop-j.acc) (kids F known.loop-j.low known.args.hi.now q)) dd ∙
+    ap (λ q. both (Some known.loop-j.acc) q) kf)
+
+pub check_kids-returns-in-None {𝓁} : check_kids-returns-in-None-goal {𝓁}
+check_kids-returns-in-None known =
+  let inv = known.loop-j.invariant in
+  let es = known.args.es.now in
+  let pg = known.args.pages.now in
+  let F = kid pg known.args.n known.args.i in
+  let e = known.element-es-2.value in
+  let d = known.element-es.value in
+  let low = known.loop-j.low in
+  let dd = drop2 es known.loop-j.j e d known.element-es-2.is known.element-es.is in
+  let nx : known.copy_bytes-next.result ≡ d.0 = grind (known.copy_bytes-next.ensures.value, known.deref.ensures.value) in
+  let tn : tree pg known.args.n e.1 low (Some d.0) ≡ None =
+    grind (known.check_tree.ensures.value, known.in-None-check_tree.is, known.copy_bytes.ensures.value, known.deref-4.ensures.value,
+      known.deref-5.ensures.value, nx) in
+  let ki = kid-in pg known.args.n known.args.i e.1 low (Some d.0) known.if-es-i.is ∙ tn in
+  let kf = kids-fail-kid F low known.args.hi.now e d (drop (known.loop-j.j + 2) es) ki in
+  sym (inv.0 ∙ ap (λ q. both (Some known.loop-j.acc) (kids F low known.args.hi.now q)) dd ∙
+    ap (λ q. both (Some known.loop-j.acc) q) kf)
+
+pub check_kids-loop-j-preserved {𝓁} : check_kids-loop-j-preserved-goal {𝓁}
+check_kids-loop-j-preserved known =
+  let inv = known.loop-j.invariant in
+  let es = known.args.es.now in
+  let pg = known.args.pages.now in
+  let hi = known.args.hi.now in
+  let F = kid pg known.args.n known.args.i in
+  let e = known.element-es-2.value in
+  let d = known.element-es.value in
+  let low = known.loop-j.low in
+  let m = known.in-Some-check_tree.field-0 in
+  let dd = drop2 es known.loop-j.j e d known.element-es-2.is known.element-es.is in
+  let d1 : drop known.j.result es ≡ d ∷ drop (known.loop-j.j + 2) es =
+    ap (λ n. drop n es) known.j.is ∙ drop_next es (known.loop-j.j + 1) known.element-es.is ∙ ap (λ n. d ∷ drop n es) (grind) in
+  let nx : known.copy_bytes-next.result ≡ d.0 = grind (known.copy_bytes-next.ensures.value, known.deref.ensures.value) in
+  let fv : (before low d.0 && under hi d.0) ≡ true =
+    elim known.after-if-key_before.branch [
+      inl w ↦ elim w.match-hi.branch [
+          inl q ↦ grind (w.if-key_before.is, known.key_before.ensures.value, known.deref-2.ensures.value,
+            known.deref-3.ensures.value, nx, w.if-key_before-then-key_before.is, q.value-is,
+            q.key_before-in-Some.ensures.value, q.deref-in-Some.ensures.value, q.deref-in-Some-2.ensures.value, q.in-Some.is)
+        | inr q ↦ grind (w.if-key_before.is, known.key_before.ensures.value, known.deref-2.ensures.value,
+            known.deref-3.ensures.value, nx, q.in-None.is)
+        ]
+    | inr w ↦ absurd (grind (w.fits-is, known.if-not-fits.is))
+    ] in
+  let tn : tree pg known.args.n e.1 low (Some d.0) ≡ Some m =
+    grind (known.check_tree.ensures.value, known.in-Some-check_tree.is, known.copy_bytes.ensures.value, known.deref-4.ensures.value,
+      known.deref-5.ensures.value, nx) in
+  let ki = kid-in pg known.args.n known.args.i e.1 low (Some d.0) known.if-es-i.is ∙ tn in
+  let ks = kids-step F low hi e d (drop (known.loop-j.j + 2) es) m fv ki in
+  (inv.0 ∙ ap (λ q. both (Some known.loop-j.acc) (kids F low hi q)) dd ∙ ap (λ q. both (Some known.loop-j.acc) q) ks ∙
+     both-shift known.loop-j.acc m (kids F d.0 hi (d ∷ drop (known.loop-j.j + 2) es)) ∙
+     ap (λ q. both (Some q) (kids F d.0 hi (d ∷ drop (known.loop-j.j + 2) es))) (sym known.append.ensures.elements) ∙
+     ap (λ q. both (Some known.borrow-append-in-Some.new) (kids F q hi (d ∷ drop (known.loop-j.j + 2) es))) (sym nx) ∙
+     ap (λ q. both (Some known.borrow-append-in-Some.new) (kids F known.copy_bytes-next.result hi q)) (sym d1),
+   grind (known.j.is, known.loop-j-test.is, known.len-2.ensures.value))
+
+pub check_kids-returns-then-es-i-2 {𝓁} : check_kids-returns-then-es-i-2-goal {𝓁}
+check_kids-returns-then-es-i-2 known =
+  let inv = known.loop-j.invariant in
+  let es = known.args.es.now in
+  let F = kid known.args.pages.now known.args.n known.args.i in
+  let e = known.element-es.value in
+  let d1 = drop1 es known.loop-j.j e known.element-es.is (grind (known.loop-j-test.is, known.len-2.ensures.value)) in
+  let ko = kid-out known.args.pages.now known.args.n known.args.i e.1 known.loop-j.low known.args.hi.now known.if-es-i-2.is in
+  sym (inv.0 ∙ ap (λ q. both (Some known.loop-j.acc) (kids F known.loop-j.low known.args.hi.now q)) d1 ∙
+    ap (λ q. both (Some known.loop-j.acc) q) ko)
+
+pub check_kids-returns {𝓁} : check_kids-returns-goal {𝓁}
+check_kids-returns known =
+  let inv = known.loop-j.invariant in
+  let es = known.args.es.now in
+  let pg = known.args.pages.now in
+  let F = kid pg known.args.n known.args.i in
+  let e = known.element-es.value in
+  let low = known.loop-j.low in
+  let d1 = drop1 es known.loop-j.j e known.element-es.is (grind (known.loop-j-test.is, known.len-2.ensures.value)) in
+  let ki = kid-in pg known.args.n known.args.i e.1 low known.args.hi.now known.if-es-i-2.is in
+  let ct : known.check_tree-2.result ≡ tree pg known.args.n e.1 low known.args.hi.now =
+    grind (known.check_tree-2.ensures.value, known.deref-6.ensures.value) in
+  let base : kids F known.args.lo.now known.args.hi.now es ≡ both (Some known.loop-j.acc) known.check_tree-2.result =
+    inv.0 ∙ ap (λ q. both (Some known.loop-j.acc) (kids F low known.args.hi.now q)) d1 ∙
+    ap (λ q. both (Some known.loop-j.acc) q) (ki ∙ sym ct) in
+  elim known.match-check_tree-2.branch [
+    inl w ↦ grind (base, w.value-is, w.in-Some-check_tree-2.is, w.append-in-Some.ensures.elements)
+  | inr w ↦ grind (base, w.value-is, w.in-None-check_tree-2.is)
+  ]
+
+pub copy_range-loop-i-preserved {𝓁} : copy_range-loop-i-preserved-goal {𝓁}
+copy_range-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let f = known.args.f.now in
+  let off = known.args.off in
+  let g : get_elem? (drop off f) known.loop-i.i ≡ Some known.element-f.value = at-drop f off known.loop-i.i ∙ known.element-f.is in
+  (grind (inv.0, known.push.ensures.value, known.i.is, take_next (drop off f) known.loop-i.i g),
+   grind (known.i.is, known.if-i-n.is))
+
+pub copy_range-returns {𝓁} : copy_range-returns-goal {𝓁}
+copy_range-returns known =
+  let inv = known.loop-i.invariant in
+  let f = known.args.f.now in
+  let off = known.args.off in
+  let i = known.loop-i.i in
+  let n = known.args.n in
+  elim known.not-then-i-n.branch [
+    inl a ↦ inv.0 ∙ ap (λ k. take k (drop off f)) (grind (a.if-i-n.is, inv.1))
+  | inr w ↦ elim w [
+      inl b ↦ inv.0 ∙ take-short (drop off f) i n
+        (grind (b.if-off-len.is, b.len.ensures.value, length-drop off f)) inv.1
+    | inr c ↦ inv.0 ∙ take-short (drop off f) i n
+        (grind (c.if-i-len.is, c.len-then-off-len.ensures.value, length-drop off f)) inv.1
+    ]
+  ]
+
+pub open_bytes-returns-in-None-2 {𝓁} : open_bytes-returns-in-None-2-goal {𝓁}
+open_bytes-returns-in-None-2 known =
+  let f = known.args.f.now in
+  let s = known.in-Some.field-0 in
+  let mg : same (take 8 f) magic ≡ true = grind (known.key_same.ensures.value, known.if-not-key_same.is, known.copy_range-head.ensures.value,
+    known.deref.ensures.value, known.deref-2.ensures.value, known.magic_bytes-magic.ensures.value) in
+  let pk : pick (dslot (slot_at f 0)) (dslot (slot_at f 1)) ≡ Some s = grind (known.pick_slot.ensures.value, known.in-Some.is,
+    known.read_slot.ensures.value, known.read_slot-2.ensures.value) in
+  let ds : drop known.if-len-lt72.start f ≡ drop 72 f = drop-start f known.if-len-lt72.start
+    (elim known.if-len-lt72.branch [
+       inl w ↦ inr (grind (w.start-is, w.len-start.ensures.value), grind (w.if-len-lt72.is, known.len.ensures.value))
+     | inr w ↦ inl w.start-is
+     ]) in
+  let rd : dpages s.3 (drop known.if-len-lt72.start f) ≡ None =
+    grind (known.get_pages.ensures.reads, known.in-None-get_pages.is) in
+  sym (opened-nopages f s mg pk (ap (dpages s.3) (sym ds) ∙ rd))
+
+pub open_bytes-returns {𝓁} : open_bytes-returns-goal {𝓁}
+open_bytes-returns known =
+  let f = known.args.f.now in
+  let s = known.in-Some.field-0 in
+  let x = known.in-Some-get_pages.field-0 in
+  let mg : same (take 8 f) magic ≡ true = grind (known.key_same.ensures.value, known.if-not-key_same.is, known.copy_range-head.ensures.value,
+    known.deref.ensures.value, known.deref-2.ensures.value, known.magic_bytes-magic.ensures.value) in
+  let pk : pick (dslot (slot_at f 0)) (dslot (slot_at f 1)) ≡ Some s = grind (known.pick_slot.ensures.value, known.in-Some.is,
+    known.read_slot.ensures.value, known.read_slot-2.ensures.value) in
+  let ds : drop known.if-len-lt72.start f ≡ drop 72 f = drop-start f known.if-len-lt72.start
+    (elim known.if-len-lt72.branch [
+       inl w ↦ inr (grind (w.start-is, w.len-start.ensures.value), grind (w.if-len-lt72.is, known.len.ensures.value))
+     | inr w ↦ inl w.start-is
+     ]) in
+  let rd : dpages s.3 (drop known.if-len-lt72.start f) ≡ Some (x.0, drop x.1 f) =
+    grind (known.get_pages.ensures.reads, known.in-Some-get_pages.is) in
+  let ft : x.1 ≤ length f = grind (known.get_pages.ensures.fits, known.in-Some-get_pages.is) in
+  let ok = opened-at f s x.0 x.1 mg pk (ap (dpages s.3) (sym ds) ∙ rd) ft in
+  let ct : known.check_tree.result ≡ content x.0 s.2 = grind (known.check_tree.ensures.value, known.deref-3.ensures.value,
+    known.deref-4.ensures.value, known.new-empty.ensures.value) in
+  elim known.match-check_tree.branch [
+    inl w ↦ grind (ok, ct, w.value-is, w.in-Some-check_tree.is, known.if-s-s.is)
+  | inr w ↦ grind (ok, ct, w.value-is, w.in-None-check_tree.is, known.if-s-s.is)
+  ]
+
+pub join_bytes-loop-i-init {𝓁} : join_bytes-loop-i-init-goal {𝓁}
+join_bytes-loop-i-init known = (grind (known.copy_bytes-out.ensures.value, append-nil known.args.a.now), grind)
+
+pub join_bytes-loop-i-preserved {𝓁} : join_bytes-loop-i-preserved-goal {𝓁}
+join_bytes-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let t = take_next known.args.b.now known.loop-i.i known.element-b.is in
+  (grind (inv.0, known.push.ensures.value, known.i.is, t, append_assoc known.args.a.now (take known.loop-i.i known.args.b.now)
+     [ known.element-b.value ]),
+   grind (known.i.is, known.loop-i-test.is, known.len.ensures.value))
+
+pub join_bytes-returns {𝓁} : join_bytes-returns-goal {𝓁}
+join_bytes-returns known =
+  known.loop-i.invariant.0 ∙ ap (λ q. known.args.a.now ++ q)
+    (take_of_length-le known.args.b.now {i = known.loop-i.i} (grind (known.loop-i-test.is, known.len.ensures.value)))
+
+pub table_pairs-loop-i-preserved {𝓁} : table_pairs-loop-i-preserved-goal {𝓁}
+table_pairs-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let m = known.args.m.now in
+  let p = known.args.p.now in
+  let x = known.element-m.value in
+  let dn = drop_next m known.loop-i.i known.element-m.is in
+  let ie : known.i.result ≡ suc known.loop-i.i = grind (known.i.is) in
+  let dd : drop known.i.result m ≡ drop (suc known.loop-i.i) m = ap (λ n. drop n m) ie in
+  (elim known.if-starts_with.branch [
+      inl w ↦ grind (inv.0, dn, dd, w.out-is, w.push.ensures.value, w.if-starts_with.is, known.starts_with.ensures.value,
+        w.copy_range-k.ensures.value, w.copy_bytes.ensures.value, take_of_length-le (drop (length p) x.0) {i = length x.0}
+          (grind (length-drop (length p) x.0)), append_assoc known.loop-i.out [ (drop (length p) x.0, x.1) ]
+          (tview p (drop (suc known.loop-i.i) m)))
+    | inr w ↦ grind (inv.0, dn, dd, w.out-is, w.if-starts_with.is, known.starts_with.ensures.value)
+    ],
+   grind (known.i.is, known.loop-i-test.is, known.len.ensures.value))
+
+pub table_pairs-returns {𝓁} : table_pairs-returns-goal {𝓁}
+table_pairs-returns known =
+  let inv = known.loop-i.invariant in
+  let e : drop known.loop-i.i known.args.m.now ≡ [] =
+    drop_of_length-le known.args.m.now {i = known.loop-i.i} (grind (known.loop-i-test.is, known.len.ensures.value)) in
+  sym (append-nil known.loop-i.out) ∙ ap (λ q. known.loop-i.out ++ tview known.args.p.now q) (sym e) ∙ inv.0
+
+pub table_get-returns {𝓁} : table_get-returns-goal {𝓁}
+table_get-returns known =
+  let pg = known.args.pages.now in
+  let r = known.args.root in
+  let nm = known.fields_of-t.name in
+  let k = known.args.k.now in
+  let cs = content-some pg r known.requires in
+  let key : known.join_bytes-key.result ≡ tpre nm ++ k = grind (known.join_bytes-key.ensures.value, known.deref.ensures.value,
+    known.invariant_of-t.is_prefix) in
+  let lk = content-look pg r (tpre nm ++ k) (mapof pg r) cs in
+  grind (known.lookup.ensures.value, known.deref-2.ensures.value, key, lk, tview-get (tpre nm) (mapof pg r) k, known.fields_of-t.is)
+
+pub table_range-returns {𝓁} : table_range-returns-goal {𝓁}
+table_range-returns known =
+  let pg = known.args.pages.now in
+  let r = known.args.root in
+  let nm = known.fields_of-t.name in
+  let cs = content-some pg r known.requires in
+  let wk = content-walk pg r (mapof pg r) cs in
+  let all : known.borrow-walk_into.new ≡ mapof pg r = grind (known.walk_into.ensures.value, known.new-all.ensures.value, wk) in
+  let mine : known.table_pairs-mine.result ≡ tview (tpre nm) (mapof pg r) =
+    grind (known.table_pairs-mine.ensures.value, known.deref.ensures.value, known.deref-2.ensures.value, all,
+      known.invariant_of-t.is_prefix) in
+  grind (known.map_range.ensures.value, known.deref-3.ensures.value, mine, known.fields_of-t.is)
+
+pub impl-ReadTransaction-a-S-open_table-returns {𝓁} : impl-ReadTransaction-a-S-open_table-returns-goal {𝓁}
+impl-ReadTransaction-a-S-open_table-returns _ known =
+  let db = known.fields_of-self-db in
+  let pg = db.pages in
+  let r = db.root in
+  let nm = known.args.name.now in
+  let cs = content-some pg r known.invariant_of-self-db.good.0 in
+  let lk = content-look pg r (tmark nm) (mapof pg r) cs in
+  let l2 : known.lookup.result ≡ sget (mapof pg r) (tmark nm) = grind (known.lookup.ensures.value, known.deref.ensures.value,
+    known.deref-2.ensures.value, known.table_mark-mark.ensures.value, lk) in
+  elim known.match-lookup.branch [
+    inl w ↦ grind (w.value-is, w.new.ensures.value, w.in-Some.is, l2, known.fields_of-self.is, db.is)
+  | inr w ↦ grind (w.value-is, w.in-None.is, l2, known.fields_of-self.is, db.is)
+  ]
+
+pub pairs_fit-loop-i-preserved {𝓁} : pairs_fit-loop-i-preserved-goal {𝓁}
+pairs_fit-loop-i-preserved known =
+  let m = known.args.m.now in
+  let dn = drop_next m known.loop-i.i known.element-m.is in
+  (grind (known.loop-i.invariant.0, dn, known.i.is, known.len-2.ensures.value, known.if-len-le18446744073709551615.is,
+     known.len-then-len-le18446744073709551615.ensures.value,
+     known.if-len-le18446744073709551615-then-len-le18446744073709551615.is),
+   grind (known.i.is, known.loop-i-test.is, known.len.ensures.value))
+
+pub entries_fit-loop-i-preserved {𝓁} : entries_fit-loop-i-preserved-goal {𝓁}
+entries_fit-loop-i-preserved known =
+  let es = known.args.es.now in
+  let dn = drop_next es known.loop-i.i known.element-es.is in
+  (grind (known.loop-i.invariant.0, dn, known.i.is, known.len-2.ensures.value, known.if-len-le18446744073709551615.is,
+     known.if-es-le18446744073709551615.is),
+   grind (known.i.is, known.loop-i-test.is, known.len.ensures.value))
+
+pub pages_fit-returns-then-not-page_fits {𝓁} : pages_fit-returns-then-not-page_fits-goal {𝓁}
+pages_fit-returns-then-not-page_fits known =
+  let pg = known.args.pages.now in
+  let dn = drop_next pg known.loop-i.i known.element-pages.is in
+  sym (sym known.loop-i.invariant.0 ∙ ap fitall dn ∙ grind (known.page_fits.ensures.value, known.if-not-page_fits.is))
+
+pub pages_fit-loop-i-preserved {𝓁} : pages_fit-loop-i-preserved-goal {𝓁}
+pages_fit-loop-i-preserved known =
+  let pg = known.args.pages.now in
+  let dn = drop_next pg known.loop-i.i known.element-pages.is in
+  let ie : known.i.result ≡ suc known.loop-i.i = grind (known.i.is) in
+  (ap (λ n. fitall (drop n pg)) ie ∙ grind (known.page_fits.ensures.value, known.if-not-page_fits.is) ∙
+     sym (ap fitall dn) ∙ known.loop-i.invariant.0,
+   inr (grind (known.i.is, known.loop-i-test.is, known.len.ensures.value)))
+
+pub impl-Database-S-3-begin_write-invariant_of-result {𝓁} : impl-Database-S-3-begin_write-invariant_of-result-goal {𝓁}
+impl-Database-S-3-begin_write-invariant_of-result _ known =
+  let f = known.fields_of-self in
+  let tk : take known.len-base.result f.pages ≡ f.pages =
+    grind (known.len-base.ensures.value, take_of_length-le f.pages {i = length f.pages} (grind)) in
+  let g = known.invariant_of-self.good in
+  record { good = (grind (known.len-base.ensures.value), grind (g, tk), g.0) }
+
+pub impl-Database-S-3-begin_write-returns {𝓁} : impl-Database-S-3-begin_write-returns-goal {𝓁}
+impl-Database-S-3-begin_write-returns _ known =
+  let f = known.fields_of-self in
+  let tk : take known.len-base.result f.pages ≡ f.pages =
+    grind (known.len-base.ensures.value, take_of_length-le f.pages {i = length f.pages} (grind)) in
+  grind (tk, f.is)
+
+pub impl-WriteTransaction-S-put_key-invariant_of-self {𝓁} : impl-WriteTransaction-S-put_key-invariant_of-self-goal {𝓁}
+impl-WriteTransaction-S-put_key-invariant_of-self _ known =
+  let f = known.fields_of-self in
+  let g = known.invariant_of-self.good in
+  let pg = f.pages in
+  let r = f.root in
+  let k = known.args.key.now in
+  let u = known.args.u.now in
+  let cs = content-some pg r g.2 in
+  let cw = content-write pg r k u (mapof pg r) cs in
+  let x = write-ext pg r k u in
+  let p2 : known.borrow-write.new ≡ (swrite pg r k u).0 = known.write-root.ensures.pages in
+  let r2 : known.write-root.result ≡ (swrite pg r k u).1 = known.write-root.ensures.root in
+  let tk : take f.base known.borrow-write.new ≡ take f.base pg = ap (take f.base) p2 ∙ ext-take pg (swrite pg r k u).0 f.base x g.0 in
+  let c2 : content known.borrow-write.new known.write-root.result ≡ Some (change (mapof pg r) k u) =
+    ap (λ q. content q known.write-root.result) p2 ∙ ap (λ q. content (swrite pg r k u).0 q) r2 ∙ cw in
+  record { good = (grind (g.0, x.0, p2), grind (g.1, tk), λ z. absurd (grind (z, c2))) }
+
+pub impl-WriteTransaction-S-put_key-returns {𝓁} : impl-WriteTransaction-S-put_key-returns-goal {𝓁}
+impl-WriteTransaction-S-put_key-returns _ known =
+  let f = known.fields_of-self in
+  let g = known.invariant_of-self.good in
+  let pg = f.pages in
+  let r = f.root in
+  let k = known.args.key.now in
+  let u = known.args.u.now in
+  let cs = content-some pg r g.2 in
+  let cw = content-write pg r k u (mapof pg r) cs in
+  let x = write-ext pg r k u in
+  let p2 : known.borrow-write.new ≡ (swrite pg r k u).0 = known.write-root.ensures.pages in
+  let r2 : known.write-root.result ≡ (swrite pg r k u).1 = known.write-root.ensures.root in
+  let tk : take f.base known.borrow-write.new ≡ take f.base pg = ap (take f.base) p2 ∙ ext-take pg (swrite pg r k u).0 f.base x g.0 in
+  let c2 : content known.borrow-write.new known.write-root.result ≡ Some (change (mapof pg r) k u) =
+    ap (λ q. content q known.write-root.result) p2 ∙ ap (λ q. content (swrite pg r k u).0 q) r2 ∙ cw in
+  let m2 : mapof known.borrow-write.new known.write-root.result ≡ change (mapof pg r) k u =
+    mapof-some known.borrow-write.new known.write-root.result _ c2 in
+  grind (m2, tk, f.is, known.end-self)
+
+pub impl-WriteTransaction-S-open_table-returns {𝓁} : impl-WriteTransaction-S-open_table-returns-goal {𝓁}
+impl-WriteTransaction-S-open_table-returns _ known =
+  let f = known.fields_of-self in
+  let g = known.invariant_of-self.good in
+  let pg = f.pages in
+  let r = f.root in
+  let nm = known.args.name.now in
+  let cs = content-some pg r g.2 in
+  let lk = content-look pg r (tmark nm) (mapof pg r) cs in
+  let l2 : known.lookup.result ≡ sget (mapof pg r) (tmark nm) = grind (known.lookup.ensures.value, known.deref.ensures.value,
+    known.deref-2.ensures.value, known.table_mark-mark.ensures.value, lk) in
+  elim known.if-is_none.branch [
+    inl w ↦ grind (w.if-is_none.is, known.is_none.ensures.value, l2, w.put_key.ensures.value, w.new.ensures.value,
+      w.deref-then-is_none.ensures.value, known.table_mark-mark.ensures.value, known.new-2.ensures.value, f.is)
+  | inr w ↦ grind (w.if-is_none.is, known.is_none.ensures.value, l2, w.end-self, known.new-2.ensures.value, f.is)
+  ]
+
+
+pub run_events-loop-i-init {𝓁} : run_events-loop-i-init-goal {𝓁}
+run_events-loop-i-init gen known =
+  (grind, refl, grind (append-nil (gen.S-Storage.log known.args.storage.old)), grind, grind (known.requires), refl)
+
+pub run_events-write-requires {𝓁} : run_events-write-requires-goal {𝓁}
+run_events-write-requires gen known =
+  let iv = known.loop-i.invariant in
+  let dn = drop_next known.args.evs.now known.loop-i.i known.element-evs.is in
+  grind (iv.4, iv.5, dn, known.in-Write.is)
+
+pub run_events-returns-in-Err {𝓁} : run_events-returns-in-Err-goal {𝓁}
+run_events-returns-in-Err gen known =
+  let iv = known.loop-i.invariant in
+  let w = known.write.ensures.value in
+  let L = gen.S-Storage.log in
+  let tn = take_next known.args.evs.now known.loop-i.i known.element-evs.is in
+  let bs : known.deref.result.now ≡ known.in-Write.field-1 = grind (known.deref.ensures.value) in
+  let lw : L known.borrow-write.new ≡ L known.loop-i.storage ++ [ Write known.in-Write.field-0 known.deref.result.now ] =
+    grind (w, known.in-Err.is) in
+  let lg : L known.borrow-write.new ≡ L known.args.storage.old ++ take (known.loop-i.i + 1) known.args.evs.now =
+    lw ∙ grind (iv.2, iv.5, tn, bs, known.in-Write.is, append_assoc) in
+  grind (iv.1, iv.5, w, known.in-Err.is, lg, known.end-storage, known.loop-i-test.is, known.len.ensures.value)
+
+pub run_events-loop-i-preserved {𝓁} : run_events-loop-i-preserved-goal {𝓁}
+run_events-loop-i-preserved gen known =
+  let iv = known.loop-i.invariant in
+  let L = gen.S-Storage.log in
+  let B = gen.S-Storage.bytes in
+  let ev = known.args.evs.now in
+  let i = known.loop-i.i in
+  let tn = take_next ev i known.element-evs.is in
+  let dn = drop_next ev i known.element-evs.is in
+  let le : i + 1 ≤ length ev = grind (known.loop-i-test.is, known.len.ensures.value, iv.5) in
+  elim known.match-evs.branch [
+    inl w ↦
+      let wv = w.write.ensures.value in
+      let bs : w.deref.result.now ≡ w.in-Write.field-1 = grind (w.deref.ensures.value) in
+      let el : known.element-evs.value ≡ Write w.in-Write.field-0 w.in-Write.field-1 = w.in-Write.is in
+      let lw : L w.borrow-write.new ≡ L known.loop-i.storage ++ [ Write w.in-Write.field-0 w.deref.result.now ] =
+        grind (wv, w.in-Ok.is) in
+      let bw : B w.borrow-write.new ≡ put_at (B known.loop-i.storage) w.in-Write.field-0 w.deref.result.now =
+        grind (wv, w.in-Ok.is) in
+      let tk : take (i + 1) ev ≡ take i ev ++ [ Write w.in-Write.field-0 w.in-Write.field-1 ] = tn ∙ ap (λ e. take i ev ++ [ e ]) el in
+      let lg : L w.borrow-write.new ≡ L known.args.storage.old ++ take (i + 1) ev =
+        lw ∙ ap (λ q. q ++ [ Write w.in-Write.field-0 w.deref.result.now ]) iv.2 ∙ grind (append_assoc, tk, bs, iv.5) in
+      let bg : B w.borrow-write.new ≡ run (B known.args.storage.old) (take (i + 1) ev) =
+        bw ∙ ap (λ q. put_at q w.in-Write.field-0 w.deref.result.now) iv.3 ∙ grind (iv.5, tk, bs,
+          run-write (B known.args.storage.old) (take i ev) w.in-Write.field-0 w.in-Write.field-1) in
+      let ib : inb (B w.borrow-write.new) (drop (i + 1) ev) ≡ true = grind (iv.4, iv.5, dn, el, bw, bs) in
+      (grind (le, known.i.is), grind (wv, iv.1, w.storage-is), grind (lg, w.storage-is, known.i.is),
+       grind (bg, w.storage-is, known.i.is), grind (ib, w.storage-is, known.i.is), iv.5)
+  | inr w ↦
+      let sv = w.sync.ensures.value in
+      let el : known.element-evs.value ≡ Sync = w.in-Sync.is in
+      let ls : L w.borrow-sync.new ≡ L known.loop-i.storage ++ [ Sync ] = grind (sv, w.in-Ok-sync.is) in
+      let bw : B w.borrow-sync.new ≡ B known.loop-i.storage = grind (sv, w.in-Ok-sync.is) in
+      let tk : take (i + 1) ev ≡ take i ev ++ [ Sync ] = tn ∙ ap (λ e. take i ev ++ [ e ]) el in
+      let lg : L w.borrow-sync.new ≡ L known.args.storage.old ++ take (i + 1) ev =
+        ls ∙ ap (λ q. q ++ [ Sync ]) iv.2 ∙ grind (append_assoc, tk, iv.5) in
+      let bg : B w.borrow-sync.new ≡ run (B known.args.storage.old) (take (i + 1) ev) =
+        bw ∙ iv.3 ∙ grind (iv.5, tk, run-sync (B known.args.storage.old) (take i ev)) in
+      let ib : inb (B w.borrow-sync.new) (drop (i + 1) ev) ≡ true = grind (iv.4, iv.5, dn, el, bw) in
+      (grind (le, known.i.is), grind (sv, iv.1, w.storage-is), grind (lg, w.storage-is, known.i.is),
+       grind (bg, w.storage-is, known.i.is), grind (ib, w.storage-is, known.i.is), iv.5)
+  ]
+
+pub run_events-returns {𝓁} : run_events-returns-goal {𝓁}
+run_events-returns gen known =
+  let iv = known.loop-i.invariant in
+  let ev = known.args.evs.now in
+  let eq : known.loop-i.i ≡ length ev = grind (iv.0, iv.5, known.loop-i-test.is, known.len.ensures.value) in
+  let tk : take known.loop-i.i ev ≡ ev = take_of_length-le ev {i = known.loop-i.i} (grind (eq)) in
+  grind (iv.1, iv.2, iv.3, iv.5, tk, eq, known.end-storage)
+
+-- A commit that wrote nothing leaves the bytes as they were, and they hold the last commit.
+pub crash-none : {S : Type 0} (tx : S × State × Map × Bool × Pages × ℕ) (b0 : Bytes) (l0 : List Event) →
+  opened b0 ≡ Some tx.1 → (take (length l0) l0 ≡ l0) ×
+    ((k : ℕ) (cs : List (Option Bytes)) → Survives tx b0 (take k (drop (length l0) l0)) cs)
+crash-none tx b0 l0 h =
+  let e : l0 ++ [] ≡ l0 = append-nil l0 in
+  let tl : take (length l0) l0 ≡ l0 = ap (take (length l0)) (sym e) ∙ take-app-len l0 [] in
+  let dl : drop (length l0) l0 ≡ [] = ap (drop (length l0)) (sym e) ∙ drop-app-len l0 [] in
+  let hb : held b0 ≡ Some (mapof tx.1.3 tx.1.2) =
+    ap (λ o. ocase o None (λ x. content x.3 x.2)) h ∙ content-some tx.1.3 tx.1.2 (opened-content b0 tx.1 h) in
+  (tl, λ k cs.
+    let tn : take {A = Event} k [] ≡ [] = grind in
+    subst (λ p. Survives tx b0 (take k p) cs) (sym dl) (λ fi sl. inl (ap (λ p. held (image b0 p cs)) tn ∙ hb)))
+
+pub impl-WriteTransaction-S-commit-returns-then-len-end-clause-crash {𝓁} :
+  impl-WriteTransaction-S-commit-returns-then-len-end-clause-crash-goal {𝓁}
+impl-WriteTransaction-S-commit-returns-then-len-end-clause-crash gen known =
+  let f = known.fields_of-self in
+  let g = known.invariant_of-self.good in
+  let L = gen.S-Storage.log in
+  let b0 = gen.S-Storage.bytes f.storage in
+  let d : State = (f.slot, f.txid, f.root0, take f.base f.pages, f.end) in
+  let tx : _ × State × Map × Bool × Pages × ℕ = (f.storage, d, mapof f.pages f.root, f.broken, f.pages, f.root) in
+  let c = crash-none tx b0 (L f.storage) (g.1.1 known.if-broken.is).0 in
+  grind (c, f.is)
+
+-- A commit whose events stopped after `n` of them: every prefix of what it did, and every landing.
+pub crash-run : {S : Type 0} (tx : S × State × Map × Bool × Pages × ℕ) (b0 : Bytes) (l0 l1 : List Event) (n : ℕ) →
+  opened b0 ≡ Some tx.1 → Commits tx.1 tx.4 tx.5 tx.2 → l1 ≡ l0 ++ take n (cevs tx.1 tx.4 tx.5) →
+  (take (length l0) l1 ≡ l0) × ((k : ℕ) (cs : List (Option Bytes)) → Survives tx b0 (take k (drop (length l0) l1)) cs)
+crash-run tx b0 l0 l1 n h cm e =
+  let ce = cevs tx.1 tx.4 tx.5 in
+  let hm = content-some tx.1.3 tx.1.2 (opened-content b0 tx.1 h) in
+  let dl : drop (length l0) l1 ≡ take n ce = ap (drop (length l0)) e ∙ drop-app-len l0 (take n ce) in
+  (ap (take (length l0)) e ∙ take-app-len l0 (take n ce),
+   λ k cs.
+     let tt : take k (drop (length l0) l1) ≡ take (min k n) ce = ap (take k) dl ∙ take-take k n ce in
+     subst (λ p. Survives tx b0 p cs) (sym tt)
+       (λ fi sl. commit-steps b0 tx.1 (mapof tx.1.3 tx.1.2) tx.4 tx.5 tx.2 h hm cm (min k n) cs fi sl))
+
+pub impl-WriteTransaction-S-commit-run_events-done-requires {𝓁} :
+  impl-WriteTransaction-S-commit-run_events-done-requires-goal {𝓁}
+impl-WriteTransaction-S-commit-run_events-done-requires gen known =
+  let f = known.fields_of-self in
+  let g = known.invariant_of-self.good in
+  let B = gen.S-Storage.bytes in
+  let L = gen.S-Storage.log in
+  let b0 = B f.storage in
+  let d : State = (f.slot, f.txid, f.root0, take f.base f.pages, f.end) in
+  let tx : _ × State × Map × Bool × Pages × ℕ = (f.storage, d, mapof f.pages f.root, f.broken, f.pages, f.root) in
+  let gd = g.1.1 known.if-broken.is in
+  let oe = opened-end b0 d gd.0 in
+  let out = known.borrow-put_pages.new in
+  let eo : out ≡ encpages (drop f.base f.pages) = grind (known.put_pages.ensures.value, known.new-out.ensures.value,
+    known.deref.ensures.value) in
+  let nx = known.if-slot-eq0.next in
+  let nx1 : (nx ≡ other f.slot) × (nx ≤ 1) = elim known.if-slot-eq0.branch [
+      inl w ↦ (grind (w.next-is, w.if-slot-eq0.is), grind (w.next-is))
+    | inr w ↦ (grind (w.next-is, w.if-slot-eq0.is), grind (w.next-is))
+    ] in
+  let sb = known.slot_bytes-sb.result in
+  let lt : length (take f.base f.pages) ≡ f.base = grind (length-take f.base f.pages, g.0) in
+  let tk : take (length (take f.base f.pages)) f.pages ≡ take f.base f.pages = ap (λ n. take n f.pages) lt in
+  let fa : fitall (drop (length (take f.base f.pages)) f.pages) ≡ true =
+    grind (lt, known.pages_fit.ensures.value, known.if-not-pages_fit.is, known.deref-else-txid-eq18446744073709551615.ensures.value) in
+  let t1 : suc f.txid ≤ most = grind (known.if-txid-eq18446744073709551615.is, known.ranges-fields_of-self) in
+  let r1 : f.root ≤ most = grind (known.ranges-fields_of-self) in
+  let l1 : length f.pages ≤ most = grind (known.len-2.ensures.value, known.len-2.range, known.target-width) in
+  let eo2 : out ≡ encpages (drop (length (take f.base f.pages)) f.pages) = eo ∙ ap (λ n. encpages (drop n f.pages)) (sym lt) in
+  let es : sb ≡ encslot (suc f.txid) f.root (length f.pages) = grind (known.slot_bytes-sb.ensures.value, known.len-2.ensures.value) in
+  let cs : content f.pages f.root ≡ Some (mapof f.pages f.root) = content-some f.pages f.root g.2 in
+  let cm : Commits d f.pages f.root (mapof f.pages f.root) = (tk, fa, cs, t1, r1, l1) in
+  let so : slot_off (other d.0) ≡ 8 + 32 * nx = grind (nx1.0) in
+  let e0 : known.commit_events-evs.result ≡ commit_evs f.end out (8 + 32 * nx) sb = grind (known.commit_events-evs.ensures.value) in
+  let ec : commit_evs f.end out (8 + 32 * nx) sb ≡ cevs d f.pages f.root = grind (eo2, es, so) in
+  let ev : known.deref-2.result.now ≡ cevs d f.pages f.root = grind (known.deref-2.ensures.value, e0, ec) in
+  let ln : 72 ≤ length (put_at b0 f.end out) = grind (oe, length-put-ge b0 out f.end oe.1) in
+  grind (ev, ec, oe, ln, nx1.1)
+
+pub impl-WriteTransaction-S-commit-returns-in-Err-clause-crash {𝓁} :
+  impl-WriteTransaction-S-commit-returns-in-Err-clause-crash-goal {𝓁}
+impl-WriteTransaction-S-commit-returns-in-Err-clause-crash gen known =
+  let f = known.fields_of-self in
+  let g = known.invariant_of-self.good in
+  let B = gen.S-Storage.bytes in
+  let L = gen.S-Storage.log in
+  let b0 = B f.storage in
+  let d : State = (f.slot, f.txid, f.root0, take f.base f.pages, f.end) in
+  let tx : _ × State × Map × Bool × Pages × ℕ = (f.storage, d, mapof f.pages f.root, f.broken, f.pages, f.root) in
+  let gd = g.1.1 known.if-broken.is in
+  let oe = opened-end b0 d gd.0 in
+  let out = known.borrow-put_pages.new in
+  let eo : out ≡ encpages (drop f.base f.pages) = grind (known.put_pages.ensures.value, known.new-out.ensures.value,
+    known.deref.ensures.value) in
+  let nx = known.if-slot-eq0.next in
+  let nx1 : (nx ≡ other f.slot) × (nx ≤ 1) = elim known.if-slot-eq0.branch [
+      inl w ↦ (grind (w.next-is, w.if-slot-eq0.is), grind (w.next-is))
+    | inr w ↦ (grind (w.next-is, w.if-slot-eq0.is), grind (w.next-is))
+    ] in
+  let sb = known.slot_bytes-sb.result in
+  let lt : length (take f.base f.pages) ≡ f.base = grind (length-take f.base f.pages, g.0) in
+  let tk : take (length (take f.base f.pages)) f.pages ≡ take f.base f.pages = ap (λ n. take n f.pages) lt in
+  let fa : fitall (drop (length (take f.base f.pages)) f.pages) ≡ true =
+    grind (lt, known.pages_fit.ensures.value, known.if-not-pages_fit.is, known.deref-else-txid-eq18446744073709551615.ensures.value) in
+  let t1 : suc f.txid ≤ most = grind (known.if-txid-eq18446744073709551615.is, known.ranges-fields_of-self) in
+  let r1 : f.root ≤ most = grind (known.ranges-fields_of-self) in
+  let l1 : length f.pages ≤ most = grind (known.len-2.ensures.value, known.len-2.range, known.target-width) in
+  let eo2 : out ≡ encpages (drop (length (take f.base f.pages)) f.pages) = eo ∙ ap (λ n. encpages (drop n f.pages)) (sym lt) in
+  let es : sb ≡ encslot (suc f.txid) f.root (length f.pages) = grind (known.slot_bytes-sb.ensures.value, known.len-2.ensures.value) in
+  let cs : content f.pages f.root ≡ Some (mapof f.pages f.root) = content-some f.pages f.root g.2 in
+  let cm : Commits d f.pages f.root (mapof f.pages f.root) = (tk, fa, cs, t1, r1, l1) in
+  let so : slot_off (other d.0) ≡ 8 + 32 * nx = grind (nx1.0) in
+  let e0 : known.commit_events-evs.result ≡ commit_evs f.end out (8 + 32 * nx) sb = grind (known.commit_events-evs.ensures.value) in
+  let ec : commit_evs f.end out (8 + 32 * nx) sb ≡ cevs d f.pages f.root = grind (eo2, es, so) in
+  let ev : known.deref-2.result.now ≡ cevs d f.pages f.root = grind (known.deref-2.ensures.value, e0, ec) in
+  let rv = known.run_events-done.ensures.value in
+  let n = known.run_events-done.result.1 in
+  let lg : L known.borrow-run_events.new ≡ L f.storage ++ take n (cevs d f.pages f.root) =
+    rv.1 ∙ ap (λ q. L f.storage ++ take n q) ev in
+  let c = crash-run tx b0 (L f.storage) (L known.borrow-run_events.new) n gd.0 cm lg in
+  grind (λ (_ : f.broken ≡ false). c, f.is)
+
+pub impl-WriteTransaction-S-commit-invariant_of-result-2 {𝓁} : impl-WriteTransaction-S-commit-invariant_of-result-2-goal {𝓁}
+impl-WriteTransaction-S-commit-invariant_of-result-2 gen known =
+  let f = known.fields_of-self in
+  let g = known.invariant_of-self.good in
+  let B = gen.S-Storage.bytes in
+  let L = gen.S-Storage.log in
+  let b0 = B f.storage in
+  let d : State = (f.slot, f.txid, f.root0, take f.base f.pages, f.end) in
+  let tx : _ × State × Map × Bool × Pages × ℕ = (f.storage, d, mapof f.pages f.root, f.broken, f.pages, f.root) in
+  let gd = g.1.1 known.if-broken.is in
+  let oe = opened-end b0 d gd.0 in
+  let out = known.borrow-put_pages.new in
+  let eo : out ≡ encpages (drop f.base f.pages) = grind (known.put_pages.ensures.value, known.new-out.ensures.value,
+    known.deref.ensures.value) in
+  let nx = known.if-slot-eq0.next in
+  let nx1 : (nx ≡ other f.slot) × (nx ≤ 1) = elim known.if-slot-eq0.branch [
+      inl w ↦ (grind (w.next-is, w.if-slot-eq0.is), grind (w.next-is))
+    | inr w ↦ (grind (w.next-is, w.if-slot-eq0.is), grind (w.next-is))
+    ] in
+  let sb = known.slot_bytes-sb.result in
+  let lt : length (take f.base f.pages) ≡ f.base = grind (length-take f.base f.pages, g.0) in
+  let tk : take (length (take f.base f.pages)) f.pages ≡ take f.base f.pages = ap (λ n. take n f.pages) lt in
+  let fa : fitall (drop (length (take f.base f.pages)) f.pages) ≡ true =
+    grind (lt, known.pages_fit.ensures.value, known.if-not-pages_fit.is, known.deref-else-txid-eq18446744073709551615.ensures.value) in
+  let t1 : suc f.txid ≤ most = grind (known.if-txid-eq18446744073709551615.is, known.ranges-fields_of-self) in
+  let r1 : f.root ≤ most = grind (known.ranges-fields_of-self) in
+  let l1 : length f.pages ≤ most = grind (known.len-2.ensures.value, known.len-2.range, known.target-width) in
+  let eo2 : out ≡ encpages (drop (length (take f.base f.pages)) f.pages) = eo ∙ ap (λ n. encpages (drop n f.pages)) (sym lt) in
+  let es : sb ≡ encslot (suc f.txid) f.root (length f.pages) = grind (known.slot_bytes-sb.ensures.value, known.len-2.ensures.value) in
+  let cs : content f.pages f.root ≡ Some (mapof f.pages f.root) = content-some f.pages f.root g.2 in
+  let cm : Commits d f.pages f.root (mapof f.pages f.root) = (tk, fa, cs, t1, r1, l1) in
+  let so : slot_off (other d.0) ≡ 8 + 32 * nx = grind (nx1.0) in
+  let e0 : known.commit_events-evs.result ≡ commit_evs f.end out (8 + 32 * nx) sb = grind (known.commit_events-evs.ensures.value) in
+  let ec : commit_evs f.end out (8 + 32 * nx) sb ≡ cevs d f.pages f.root = grind (eo2, es, so) in
+  let ev : known.deref-2.result.now ≡ cevs d f.pages f.root = grind (known.deref-2.ensures.value, e0, ec) in
+  let rv = known.run_events-done.ensures.value in
+  let n = known.run_events-done.result.1 in
+  let ran : (n ≡ length known.deref-2.result.now) × (B known.borrow-run_events.new ≡ run b0 known.deref-2.result.now) =
+    grind (rv, known.in-Ok.is) in
+  let b3 : B known.borrow-run_events.new ≡ put_at (put_at b0 f.end out) (8 + 32 * nx) sb =
+    ran.1 ∙ ap (run b0) (ev ∙ sym ec) in
+  let ne : known.new_end.result ≡ f.end + length out = grind (known.new_end.is, known.n.is, known.len-3.ensures.value) in
+  let ok = commit-ok b0 d f.pages f.root out sb nx gd.0 g.2 tk fa t1 r1 l1 eo2 es nx1.0 in
+  let op : opened (B known.borrow-run_events.new) ≡ Some (nx, f.txid + 1, f.root, f.pages, known.new_end.result) =
+    ap opened b3 ∙ ok ∙ grind (ne) in
+  let tn : take n known.deref-2.result.now ≡ cevs d f.pages f.root =
+    ap (λ k. take k known.deref-2.result.now) ran.0 ∙ take_of_length-le known.deref-2.result.now {i = length known.deref-2.result.now} (grind) ∙ ev in
+  let lg : L known.borrow-run_events.new ≡ L f.storage ++ take 4 (cevs d f.pages f.root) =
+    rv.1 ∙ ap (λ q. L f.storage ++ q) tn ∙ grind in
+  let st : settled (L known.borrow-run_events.new) ≡ true =
+    let sx : L f.storage ++ take 4 (cevs d f.pages f.root) ≡ (L f.storage ++ take 3 (cevs d f.pages f.root)) ++ [ Sync ] =
+      grind (append_assoc) in
+    ap settled (lg ∙ sx) ∙ settled-snoc (L f.storage ++ take 3 (cevs d f.pages f.root)) in
+  record { good = (g.2, λ _. (op, st)) }
+
+pub impl-WriteTransaction-S-commit-returns {𝓁} : impl-WriteTransaction-S-commit-returns-goal {𝓁}
+impl-WriteTransaction-S-commit-returns gen known =
+  let f = known.fields_of-self in
+  let g = known.invariant_of-self.good in
+  let B = gen.S-Storage.bytes in
+  let L = gen.S-Storage.log in
+  let b0 = B f.storage in
+  let d : State = (f.slot, f.txid, f.root0, take f.base f.pages, f.end) in
+  let tx : _ × State × Map × Bool × Pages × ℕ = (f.storage, d, mapof f.pages f.root, f.broken, f.pages, f.root) in
+  let gd = g.1.1 known.if-broken.is in
+  let oe = opened-end b0 d gd.0 in
+  let out = known.borrow-put_pages.new in
+  let eo : out ≡ encpages (drop f.base f.pages) = grind (known.put_pages.ensures.value, known.new-out.ensures.value,
+    known.deref.ensures.value) in
+  let nx = known.if-slot-eq0.next in
+  let nx1 : (nx ≡ other f.slot) × (nx ≤ 1) = elim known.if-slot-eq0.branch [
+      inl w ↦ (grind (w.next-is, w.if-slot-eq0.is), grind (w.next-is))
+    | inr w ↦ (grind (w.next-is, w.if-slot-eq0.is), grind (w.next-is))
+    ] in
+  let sb = known.slot_bytes-sb.result in
+  let lt : length (take f.base f.pages) ≡ f.base = grind (length-take f.base f.pages, g.0) in
+  let tk : take (length (take f.base f.pages)) f.pages ≡ take f.base f.pages = ap (λ n. take n f.pages) lt in
+  let fa : fitall (drop (length (take f.base f.pages)) f.pages) ≡ true =
+    grind (lt, known.pages_fit.ensures.value, known.if-not-pages_fit.is, known.deref-else-txid-eq18446744073709551615.ensures.value) in
+  let t1 : suc f.txid ≤ most = grind (known.if-txid-eq18446744073709551615.is, known.ranges-fields_of-self) in
+  let r1 : f.root ≤ most = grind (known.ranges-fields_of-self) in
+  let l1 : length f.pages ≤ most = grind (known.len-2.ensures.value, known.len-2.range, known.target-width) in
+  let eo2 : out ≡ encpages (drop (length (take f.base f.pages)) f.pages) = eo ∙ ap (λ n. encpages (drop n f.pages)) (sym lt) in
+  let es : sb ≡ encslot (suc f.txid) f.root (length f.pages) = grind (known.slot_bytes-sb.ensures.value, known.len-2.ensures.value) in
+  let cs : content f.pages f.root ≡ Some (mapof f.pages f.root) = content-some f.pages f.root g.2 in
+  let cm : Commits d f.pages f.root (mapof f.pages f.root) = (tk, fa, cs, t1, r1, l1) in
+  let so : slot_off (other d.0) ≡ 8 + 32 * nx = grind (nx1.0) in
+  let e0 : known.commit_events-evs.result ≡ commit_evs f.end out (8 + 32 * nx) sb = grind (known.commit_events-evs.ensures.value) in
+  let ec : commit_evs f.end out (8 + 32 * nx) sb ≡ cevs d f.pages f.root = grind (eo2, es, so) in
+  let ev : known.deref-2.result.now ≡ cevs d f.pages f.root = grind (known.deref-2.ensures.value, e0, ec) in
+  let rv = known.run_events-done.ensures.value in
+  let n = known.run_events-done.result.1 in
+  let ran : (n ≡ length known.deref-2.result.now) × (B known.borrow-run_events.new ≡ run b0 known.deref-2.result.now) =
+    grind (rv, known.in-Ok.is) in
+  let b3 : B known.borrow-run_events.new ≡ put_at (put_at b0 f.end out) (8 + 32 * nx) sb =
+    ran.1 ∙ ap (run b0) (ev ∙ sym ec) in
+  let ne : known.new_end.result ≡ f.end + length out = grind (known.new_end.is, known.n.is, known.len-3.ensures.value) in
+  let ok = commit-ok b0 d f.pages f.root out sb nx gd.0 g.2 tk fa t1 r1 l1 eo2 es nx1.0 in
+  let op : opened (B known.borrow-run_events.new) ≡ Some (nx, f.txid + 1, f.root, f.pages, known.new_end.result) =
+    ap opened b3 ∙ ok ∙ grind (ne) in
+  let tn : take n known.deref-2.result.now ≡ cevs d f.pages f.root =
+    ap (λ k. take k known.deref-2.result.now) ran.0 ∙ take_of_length-le known.deref-2.result.now {i = length known.deref-2.result.now} (grind) ∙ ev in
+  let lg : L known.borrow-run_events.new ≡ L f.storage ++ take 4 (cevs d f.pages f.root) =
+    rv.1 ∙ ap (λ q. L f.storage ++ q) tn ∙ grind in
+  grind (op, b3, es, eo, f.is, known.if-broken.is, nx1.0, ne, eo2, lt)
+
+pub impl-WriteTransaction-S-commit-returns-clause-crash {𝓁} : impl-WriteTransaction-S-commit-returns-clause-crash-goal {𝓁}
+impl-WriteTransaction-S-commit-returns-clause-crash gen known =
+  let f = known.fields_of-self in
+  let g = known.invariant_of-self.good in
+  let B = gen.S-Storage.bytes in
+  let L = gen.S-Storage.log in
+  let b0 = B f.storage in
+  let d : State = (f.slot, f.txid, f.root0, take f.base f.pages, f.end) in
+  let tx : _ × State × Map × Bool × Pages × ℕ = (f.storage, d, mapof f.pages f.root, f.broken, f.pages, f.root) in
+  let gd = g.1.1 known.if-broken.is in
+  let oe = opened-end b0 d gd.0 in
+  let out = known.borrow-put_pages.new in
+  let eo : out ≡ encpages (drop f.base f.pages) = grind (known.put_pages.ensures.value, known.new-out.ensures.value,
+    known.deref.ensures.value) in
+  let nx = known.if-slot-eq0.next in
+  let nx1 : (nx ≡ other f.slot) × (nx ≤ 1) = elim known.if-slot-eq0.branch [
+      inl w ↦ (grind (w.next-is, w.if-slot-eq0.is), grind (w.next-is))
+    | inr w ↦ (grind (w.next-is, w.if-slot-eq0.is), grind (w.next-is))
+    ] in
+  let sb = known.slot_bytes-sb.result in
+  let lt : length (take f.base f.pages) ≡ f.base = grind (length-take f.base f.pages, g.0) in
+  let tk : take (length (take f.base f.pages)) f.pages ≡ take f.base f.pages = ap (λ n. take n f.pages) lt in
+  let fa : fitall (drop (length (take f.base f.pages)) f.pages) ≡ true =
+    grind (lt, known.pages_fit.ensures.value, known.if-not-pages_fit.is, known.deref-else-txid-eq18446744073709551615.ensures.value) in
+  let t1 : suc f.txid ≤ most = grind (known.if-txid-eq18446744073709551615.is, known.ranges-fields_of-self) in
+  let r1 : f.root ≤ most = grind (known.ranges-fields_of-self) in
+  let l1 : length f.pages ≤ most = grind (known.len-2.ensures.value, known.len-2.range, known.target-width) in
+  let eo2 : out ≡ encpages (drop (length (take f.base f.pages)) f.pages) = eo ∙ ap (λ n. encpages (drop n f.pages)) (sym lt) in
+  let es : sb ≡ encslot (suc f.txid) f.root (length f.pages) = grind (known.slot_bytes-sb.ensures.value, known.len-2.ensures.value) in
+  let cs : content f.pages f.root ≡ Some (mapof f.pages f.root) = content-some f.pages f.root g.2 in
+  let cm : Commits d f.pages f.root (mapof f.pages f.root) = (tk, fa, cs, t1, r1, l1) in
+  let so : slot_off (other d.0) ≡ 8 + 32 * nx = grind (nx1.0) in
+  let e0 : known.commit_events-evs.result ≡ commit_evs f.end out (8 + 32 * nx) sb = grind (known.commit_events-evs.ensures.value) in
+  let ec : commit_evs f.end out (8 + 32 * nx) sb ≡ cevs d f.pages f.root = grind (eo2, es, so) in
+  let ev : known.deref-2.result.now ≡ cevs d f.pages f.root = grind (known.deref-2.ensures.value, e0, ec) in
+  let rv = known.run_events-done.ensures.value in
+  let n = known.run_events-done.result.1 in
+  let ran : (n ≡ length known.deref-2.result.now) × (B known.borrow-run_events.new ≡ run b0 known.deref-2.result.now) =
+    grind (rv, known.in-Ok.is) in
+  let b3 : B known.borrow-run_events.new ≡ put_at (put_at b0 f.end out) (8 + 32 * nx) sb =
+    ran.1 ∙ ap (run b0) (ev ∙ sym ec) in
+  let ne : known.new_end.result ≡ f.end + length out = grind (known.new_end.is, known.n.is, known.len-3.ensures.value) in
+  let ok = commit-ok b0 d f.pages f.root out sb nx gd.0 g.2 tk fa t1 r1 l1 eo2 es nx1.0 in
+  let op : opened (B known.borrow-run_events.new) ≡ Some (nx, f.txid + 1, f.root, f.pages, known.new_end.result) =
+    ap opened b3 ∙ ok ∙ grind (ne) in
+  let tn : take n known.deref-2.result.now ≡ cevs d f.pages f.root =
+    ap (λ k. take k known.deref-2.result.now) ran.0 ∙ take_of_length-le known.deref-2.result.now {i = length known.deref-2.result.now} (grind) ∙ ev in
+  let lg : L known.borrow-run_events.new ≡ L f.storage ++ take 4 (cevs d f.pages f.root) =
+    rv.1 ∙ ap (λ q. L f.storage ++ q) tn ∙ grind in
+  let c = crash-run tx b0 (L f.storage) (L known.borrow-run_events.new) 4 gd.0 cm lg in
+  let dl : drop (length (L f.storage)) (L known.borrow-run_events.new) ≡ cevs d f.pages f.root =
+    ap (drop (length (L f.storage))) lg ∙ drop-app-len (L f.storage) (take 4 (cevs d f.pages f.root)) ∙ grind in
+  let xx : put_at (put_at b0 d.4 (new_pages d f.pages)) (slot_off (other d.0)) (new_slot d f.pages f.root) ≡
+      put_at (put_at b0 f.end out) (8 + 32 * nx) sb = grind (eo2, es, so) in
+  let c3 = λ (cz : List (Option Bytes)).
+    ap (λ p. opened (image b0 p cz)) dl ∙ ap opened (commit-image b0 d f.pages f.root cz ∙ xx ∙ sym b3) ∙ op in
+  let l1v = L known.borrow-run_events.new in
+  let all : (take (length (L f.storage)) l1v ≡ L f.storage) ×
+      ((k : ℕ) (cz : List (Option Bytes)) → Survives tx b0 (take k (drop (length (L f.storage)) l1v)) cz) ×
+      ((cz : List (Option Bytes)) →
+        opened (image b0 (drop (length (L f.storage)) l1v) cz) ≡ Some (nx, f.txid + 1, f.root, f.pages, known.new_end.result)) =
+    (c.0, c.1, c3) in
+  grind (all, f.is, ne)
+
+pub impl-Database-S-create-returns-then-not-starts_with {𝓁} : impl-Database-S-create-returns-then-not-starts_with-goal {𝓁}
+impl-Database-S-create-returns-then-not-starts_with gen known =
+  let b = known.deref-3.result.now in
+  let nq : take (length b) fresh ≢ b = λ e.
+    let t : same (take (length b) fresh) b ≡ true = subst (λ q. same q b ≡ true) (sym e) (same-refl b) in
+    absurd (grind (t, known.starts_with.ensures.value, known.if-not-starts_with.is, known.deref-2.ensures.value,
+      known.fresh_bytes-fresh.ensures.value)) in
+  grind (nq, known.deref-3.ensures.value, known.deref.ensures.value)
+
+pub write_in-loop-i-init {𝓁} : write_in-loop-i-init-goal {𝓁}
+write_in-loop-i-init known =
+  let D = known.args.data.old in
+  let oo : known.if-off-n.o ≡ known.args.off = elim known.if-off-n.branch [
+      inl w ↦ grind (w.o-is, w.o.is)
+    | inr w ↦ grind (w.o-is, w.if-off-n.is, known.requires, known.len-n.ensures.value)
+    ] in
+  let e : D ≡ (take known.args.off D ++ take 0 known.args.bs.now) ++ drop (known.args.off + 0) D =
+    sym (take-append-drop known.args.off D) ∙ grind (append-nil) in
+  grind (oo, e, known.requires, known.len-n.ensures.value)
+
+pub write_in-loop-i-preserved {𝓁} : write_in-loop-i-preserved-goal {𝓁}
+write_in-loop-i-preserved known =
+  let iv = known.loop-i.invariant in
+  let D = known.args.data.old in
+  let b = known.args.bs.now in
+  let o = known.if-off-n.o in
+  let i = known.loop-i.i in
+  let lt : o + i < length D = grind (known.if-o-n.is, iv.3) in
+  let li : i < length b = grind (known.if-i-len.is, known.len.ensures.value, iv.5) in
+  let gb : get_elem? b i ≡ Some known.element-bs.value = grind (known.element-bs.is, iv.5) in
+  let ps = put-step D b o i known.element-bs.value lt li gb in
+  let nd : known.borrow-deref_mut.new ≡ set known.loop-i.data (o + i) known.element-bs.value =
+    grind (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.end-value) in
+  grind (nd, ps, iv.4, iv, known.i.is, lt, li)
+
+pub write_in-returns {𝓁} : write_in-returns-goal {𝓁}
+write_in-returns known =
+  let iv = known.loop-i.invariant in
+  let D = known.args.data.old in
+  let b = known.args.bs.now in
+  let o = known.if-off-n.o in
+  let i = known.loop-i.i in
+  let c : (i ≡ length b) ⊎ (o + i ≡ length D) = elim known.not-then-i-len.branch [
+      inl w ↦ inl (grind (w.if-i-len.is, known.len.ensures.value, iv.0, iv.5))
+    | inr w ↦ inr (grind (w.if-o-n.is, iv.1, iv.3))
+    ] in
+  let pd = put-done D b o i (grind (iv.1, iv.3)) (grind (iv.0, iv.5)) c in
+  grind (known.append.ensures.elements, known.copy_range-tail.ensures.value, known.len-2.ensures.value, iv.4, iv.5, pd, iv.2)

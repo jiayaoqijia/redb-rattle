@@ -1,0 +1,102 @@
+-- Copyright 2026 The redb-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Histories of a storage: what reads see after events, and where the events of a history start.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌-◌,
+    ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, take, drop, refl, min, ◌⊎◌, inl, inr
+from native.List use get_elem?, length-append, length-take, take-take, drop_of_length-le, set, length-drop, take_of_length-le,
+    take-append-drop
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next, drop_next, has_some
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌, subst
+from Rattle.redb.types use Event, Write, Sync
+from Rattle.redb.specs use Bytes, put_at, run, inb, settled_from, settled
+
+-- What reads see after two runs of events, one after the other.
+pub run-app : (b : Bytes) (xs ys : List Event) → run b (xs ++ ys) ≡ run (run b xs) ys
+run-app b [] ys = refl
+run-app b (Write o x ∷ xs) ys = run-app (put_at b o x) xs ys
+run-app b (Sync ∷ xs) ys = run-app b xs ys
+
+pub run-write : (b : Bytes) (xs : List Event) (o : ℕ) (x : Bytes) →
+  run b (xs ++ [ Write o x ]) ≡ put_at (run b xs) o x
+run-write b xs o x = run-app b xs [ Write o x ]
+
+pub run-sync : (b : Bytes) (xs : List Event) → run b (xs ++ [ Sync ]) ≡ run b xs
+run-sync b xs = run-app b xs [ Sync ]
+
+-- A history that ends with a sync is settled.
+pub settled-sync : (s : Bool) (xs : List Event) → settled_from s (xs ++ [ Sync ]) ≡ true
+settled-sync s [] = refl
+settled-sync s (Write o x ∷ xs) = settled-sync false xs
+settled-sync s (Sync ∷ xs) = settled-sync true xs
+
+pub settled-snoc : (xs : List Event) → settled (xs ++ [ Sync ]) ≡ true
+settled-snoc xs = settled-sync false xs
+
+-- A list goes on from its first part.
+pub take-app-len : {A : Type 0} (xs ys : List A) → take (length xs) (xs ++ ys) ≡ xs
+take-app-len [] ys = refl
+take-app-len (x ∷ xs) ys = grind (take-app-len xs ys)
+
+pub drop-app-len : {A : Type 0} (xs ys : List A) → drop (length xs) (xs ++ ys) ≡ ys
+drop-app-len [] ys = refl
+drop-app-len (x ∷ xs) ys = grind (drop-app-len xs ys)
+
+-- Writing a new store's bytes over a start of them gives the new store's bytes.
+pub put-over-prefix : (b f : List ℕ) → take (length b) f ≡ b → put_at b 0 f ≡ f
+put-over-prefix b f h =
+  let lb : length b ≤ length f = grind (ap length h, length-take (length b) f) in
+  let dn : drop (length f) b ≡ [] = drop_of_length-le b {i = length f} lb in
+  grind (dn, append-nil f)
+
+-- A write of one element just after a list's start.
+pub set-mid : {A : Type 0} (a : List A) (y x : A) (c : List A) → set (a ++ (y ∷ c)) (length a) x ≡ a ++ (x ∷ c)
+set-mid [] y x c = refl
+set-mid (z ∷ a) y x c = ap (λ r. z ∷ r) (set-mid a y x c)
+
+-- One more byte of a write in place: the bytes before `o`, `i` bytes of `b`, then the rest of `d`.
+pub put-step : (d b : Bytes) (o i x : ℕ) → o + i < length d → i < length b → get_elem? b i ≡ Some x →
+  set ((take o d ++ take i b) ++ drop (o + i) d) (o + i) x ≡ (take o d ++ take (i + 1) b) ++ drop (o + (i + 1)) d
+put-step d b o i x lt li gb =
+  let hy = has_some d (o + i) lt in
+  let dn : drop (o + i) d ≡ hy.0 ∷ drop (o + i + 1) d = drop_next d (o + i) hy.1 in
+  let tn : take (i + 1) b ≡ take i b ++ [ x ] = take_next b i gb in
+  let A = take o d ++ take i b in
+  let C = drop (o + i + 1) d in
+  let la : length A ≡ o + i = grind (length-append (take o d) (take i b), length-take o d, length-take i b, lt, li) in
+  let s1 : set (A ++ drop (o + i) d) (o + i) x ≡ A ++ (x ∷ C) =
+    ap (λ q. set (A ++ q) (o + i) x) dn ∙ ap (λ n. set (A ++ (hy.0 ∷ C)) n x) (sym la) ∙ set-mid A hy.0 x C in
+  let s2 : A ++ (x ∷ C) ≡ (take o d ++ take (i + 1) b) ++ drop (o + (i + 1)) d =
+    let e1 : o + (i + 1) ≡ o + i + 1 = grind in
+    grind (tn, e1, append_assoc) in
+  s1 ∙ s2
+
+-- The end of a write in place: all of `b` written, or the end of `d` reached and the rest of `b` appended.
+pub put-done : (d b : Bytes) (o i : ℕ) → o ≤ length d → i ≤ length b → ((i ≡ length b) ⊎ (o + i ≡ length d)) →
+  ((take o d ++ take i b) ++ drop (o + i) d) ++ take (length b - i) (drop i b) ≡ put_at d o b
+put-done d b o i lo li c = elim c [
+    inl e ↦
+      let t1 : take i b ≡ b = take_of_length-le b {i = i} (grind (e)) in
+      let t2 : drop i b ≡ [] = drop_of_length-le b {i = i} (grind (e)) in
+      grind (t1, t2, e, append-nil)
+  | inr e ↦
+      let t1 : drop (o + i) d ≡ [] = drop_of_length-le d {i = o + i} (grind (e)) in
+      let t3 : drop (o + length b) d ≡ [] = drop_of_length-le d {i = o + length b} (grind (e, li)) in
+      let t4 : take (length b - i) (drop i b) ≡ drop i b = take_of_length-le (drop i b) {i = length b - i}
+        (grind (length-drop i b)) in
+      let t5 : take i b ++ drop i b ≡ b = take-append-drop i b in
+      grind (t1, t3, t4, t5, append-nil, append_assoc)
+  ]
+
+-- A write that starts past the end lands at the end.
+pub put-clamp : (d b : Bytes) (off : ℕ) → length d ≤ off → put_at d (length d) b ≡ put_at d off b
+put-clamp d b off le =
+  let t1 : take off d ≡ d = take_of_length-le d {i = off} le in
+  let t2 : take (length d) d ≡ d = take_of_length-le d {i = length d} (grind) in
+  let t3 : drop (off + length b) d ≡ [] = drop_of_length-le d {i = off + length b} (grind (le)) in
+  let t4 : drop (length d + length b) d ≡ [] = drop_of_length-le d {i = length d + length b} (grind) in
+  grind (t1, t2, t3, t4)

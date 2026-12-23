@@ -1,0 +1,11 @@
+# Runs random scripts of transactions through redb 5.0.1, and writes each step with the crate's answers, for
+# tests/store_test to replay.
+[package]
+name = "oracle"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+redb = "=5.0.1"

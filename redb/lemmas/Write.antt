@@ -1,0 +1,348 @@
+-- Copyright 2026 The redb-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A write, copy on write: `write pg r k u` adds pages after the old ones and gives a new root, and what the new root
+-- holds is what the old one held with `change` of `k` by `u`. The old pages, and so the old root, stay as they were.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌-◌,
+    ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, take, drop, refl, ◌/◌
+from native.List use get_elem?, length-append, length-drop, length-take, take-append-drop
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌, subst
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_front, at_back
+from Rattle.redb.types use Page, Leaf, Branch
+from Rattle.redb.specs use Bytes, Map, before, same, above, sorted, get, put, del, under, within, range, bounded,
+    change, first, relabel, replace, Entries, Pages, cap, pcase, both, kids, tree, route, child, look, walk, walks, sep,
+    leaf_out, branch_out, edit, root_of, write, content
+from Rattle.redb.specs.Lemmas.Order use bool-cases, before-trans, under-trans, sorted-app, bounded-app, above-get,
+    bounded-below, bounded-above, before-not-before, get-app-left, get-app-right, change-left, change-right,
+    sorted-change, bounded-change, sorted-take, sorted-drop, bounded-take, bounded-drop, take-before-first,
+    from-first, lo-first, under-first, before-nil, bounded-meet
+from Rattle.redb.specs.Lemmas.Tree use both-some, cond-some, covers, kids-mono, kids-cong, fair, kids-fair,
+    kids-relabel, page-cases, under-i, tree-leaf, tree-branch, tree-none, tree-fair, tree-canon, tree-enough, ext,
+    ext-app, ext-trans, tree-ext, under-i-fair, look-tree, walk-tree
+
+-- The children of a page, as its parent sees them from the pages after a write.
+abbrev pub gk : Pages → ℕ → Bytes → Option Bytes → Option Map
+gk pg c l h = cond (ltb c (length pg)) (tree pg (suc c) c l h) None
+
+-- What a write of a subtree gives its parent: the old pages kept, and entries that hold `M`.
+abbrev pub out : Pages → Pages × Entries → Bytes → Option Bytes → Map → Type 0
+out pg r lo hi M = (ext pg r.0) × (kids (gk r.0) lo hi r.1 ≡ Some M)
+
+pub covers-under : (pg pg2 : Pages) → ext pg pg2 → (n i : ℕ) → length pg ≤ i → length pg ≤ n →
+  covers (gk pg) (under-i pg2 n i)
+covers-under pg pg2 x n i a b c l h m g = cond-some (ltb c (length pg)) (tree pg (suc c) c l h) m g
+  (λ lt t. let t2 : tree pg2 (suc c) c l h ≡ Some m = tree-ext pg pg2 x (suc c) c l h m t in
+    let t3 : tree pg2 n c l h ≡ Some m = tree-enough pg2 n (suc c) c l h (grind (lt, b)) (grind) ∙ t2 in
+    grind (lt, a, t3))
+
+pub covers-gk : (pg pg2 : Pages) → ext pg pg2 → covers (gk pg) (gk pg2)
+covers-gk pg pg2 x c l h m g = cond-some (ltb c (length pg)) (tree pg (suc c) c l h) m g
+  (λ lt t. grind (lt, x.0, tree-ext pg pg2 x (suc c) c l h m t))
+
+pub covers-old : (pg pg2 : Pages) → ext pg pg2 → (n i : ℕ) → i < length pg → covers (under-i pg n i) (gk pg2)
+covers-old pg pg2 x n i lt c l h m g = cond-some (ltb c i) (tree pg n c l h) m g
+  (λ ci t. grind (ci, lt, x.0, tree-ext pg pg2 x (suc c) c l h m (tree-canon pg n c l h m t)))
+
+pub kids-nonempty : (f : ℕ → Bytes → Option Bytes → Option Map) (lo : Bytes) (hi : Option Bytes) (es : Entries)
+  (m : Map) → kids f lo hi es ≡ Some m → 1 ≤ length es
+kids-nonempty f lo hi [] m h = absurd (grind (h))
+kids-nonempty f lo hi (e ∷ es) m h = grind
+
+pub both-assoc : (x y z : Option Map) → both (both x y) z ≡ both x (both y z)
+both-assoc None y z = refl
+both-assoc (Some a) None z = refl
+both-assoc (Some a) (Some b) None = refl
+both-assoc (Some a) (Some b) (Some c) = grind (append_assoc a b c)
+
+pub both-none : (x : Option Map) → both x None ≡ None
+both-none None = refl
+both-none (Some a) = refl
+
+-- Children joined in two runs.
+pub kids-app : (f : ℕ → Bytes → Option Bytes → Option Map) (lo : Bytes) (hi : Option Bytes) (a b : Entries) →
+  1 ≤ length a → 1 ≤ length b →
+  kids f lo hi (a ++ b) ≡ cond (before lo (sep b) && under hi (sep b))
+    (both (kids f lo (Some (sep b)) a) (kids f (sep b) hi b)) None
+kids-app f lo hi [] b la lb = absurd (grind (la))
+kids-app f lo hi (e ∷ []) [] la lb = absurd (grind (lb))
+kids-app f lo hi (e ∷ []) (d ∷ b) la lb = refl
+kids-app f lo hi (e ∷ e2 ∷ a) b la lb =
+  let ih = kids-app f e2.0 hi (e2 ∷ a) b (grind) lb in
+  let F = f e.1 lo (Some e2.0) in
+  let K1 = kids f e2.0 (Some (sep b)) (e2 ∷ a) in
+  let KB = kids f (sep b) hi b in
+  bool-cases (before lo e2.0)
+    (λ b1. bool-cases (before e2.0 (sep b))
+      (λ b3. bool-cases (under hi (sep b))
+        (λ b4. grind (ih, b1, b3, b4, before-trans lo e2.0 (sep b) b1 b3, under-trans hi e2.0 (sep b) b3 b4,
+                 both-assoc F K1 KB))
+        (λ b4. grind (ih, b1, b3, b4, both-none F)))
+      (λ b3. grind (ih, b1, b3, both-none F)))
+    (λ b1. grind (b1))
+
+pub kids-cons : (f : ℕ → Bytes → Option Bytes → Option Map) (lo : Bytes) (hi : Option Bytes) (e : Bytes × ℕ)
+  (x : Entries) → 1 ≤ length x →
+  kids f lo hi (e ∷ x) ≡ cond (before lo (sep x) && under hi (sep x)) (both (f e.1 lo (Some (sep x))) (kids f (sep x) hi x)) None
+kids-cons f lo hi e [] le = absurd (grind (le))
+kids-cons f lo hi e (d ∷ x) le = refl
+
+pub sep-replace : (d : Bytes × ℕ) (es : Entries) (j : ℕ) (rs : Entries) → 1 ≤ length rs →
+  sep (replace (d ∷ es) j rs) ≡ d.0
+sep-replace d es zero [] le = absurd (grind (le))
+sep-replace d es zero (r ∷ rs) le = refl
+sep-replace d es (suc j) rs le = refl
+
+pub length-replace : (es : Entries) (j : ℕ) (rs : Entries) → 1 ≤ length rs → 1 ≤ length (replace es j rs)
+length-replace [] j rs le = le
+length-replace (e ∷ es) zero [] le = absurd (grind (le))
+length-replace (e ∷ es) zero (r ∷ rs) le = grind
+length-replace (e ∷ es) (suc j) rs le = grind
+
+-- The child that `route` picks holds a part of the map, within bounds that hold the key when the parent's do.
+pub kids-child : (f : ℕ → Bytes → Option Bytes → Option Map) (k : Bytes) (lo : Bytes) (hi : Option Bytes)
+  (es : Entries) (m : Map) → kids f lo hi es ≡ Some m → within lo hi k ≡ true →
+  (l : Bytes) × (h : Option Bytes) × (mc : Map) × (f (child es (route es k)) l h ≡ Some mc) × (within l h k ≡ true)
+kids-child f k lo hi [] m h w = absurd (grind (h))
+kids-child f k lo hi (e ∷ []) m h w = (lo, hi, m, h, w)
+kids-child f k lo hi (e ∷ d ∷ es) m h w =
+  cond-some (before lo d.0 && under hi d.0) (both (f e.1 lo (Some d.0)) (kids f d.0 hi (d ∷ es))) m h
+    (λ c b. both-some (f e.1 lo (Some d.0)) (kids f d.0 hi (d ∷ es)) m b
+      (λ m1 m2 h1 h2 hm. bool-cases (before k d.0)
+        (λ lt. (lo, Some d.0, m1, grind (lt, h1), grind (lt, w)))
+        (λ ge. let r = kids-child f k d.0 hi (d ∷ es) m2 h2 (grind (ge, w)) in
+          (r.0, r.1, r.2, grind (ge, r.3), r.4))))
+
+-- The write of the routed child, put in its place, changes the map just at the key.
+pub kids-edit : (f g : ℕ → Bytes → Option Bytes → Option Map) → covers f g → fair f → (k : Bytes) (u : Option Bytes)
+  (rs : Entries) (c : ℕ) → 1 ≤ length rs →
+  ((l : Bytes) (h : Option Bytes) (mc : Map) → f c l h ≡ Some mc → within l h k ≡ true →
+    kids g l h rs ≡ Some (change mc k u)) →
+  (es : Entries) → child es (route es k) ≡ c → (lo : Bytes) (hi : Option Bytes) (m : Map) →
+  kids f lo hi es ≡ Some m → within lo hi k ≡ true → kids g lo hi (replace es (route es k) rs) ≡ Some (change m k u)
+kids-edit f g fg ff k u rs c lr ih [] hc lo hi m h w = absurd (grind (h))
+kids-edit f g fg ff k u rs c lr ih (e ∷ []) hc lo hi m h w =
+  let r : kids g lo hi rs ≡ Some (change m k u) = ih lo hi m (grind (hc, h)) w in
+  grind (r, append-nil (relabel e.0 rs), kids-relabel g e.0 lo hi rs)
+kids-edit f g fg ff k u rs c lr ih (e ∷ d ∷ es) hc lo hi m h w =
+  cond-some (before lo d.0 && under hi d.0) (both (f e.1 lo (Some d.0)) (kids f d.0 hi (d ∷ es))) m h
+    (λ cd b. both-some (f e.1 lo (Some d.0)) (kids f d.0 hi (d ∷ es)) m b
+      (λ m1 m2 h1 h2 hm.
+        let f1 : (sorted m1 ≡ true) × (bounded lo (Some d.0) m1 ≡ true) = ff e.1 lo (Some d.0) m1 h1 in
+        let f2 : (sorted m2 ≡ true) × (bounded d.0 hi m2 ≡ true) = kids-fair f ff d.0 hi (d ∷ es) m2 h2 in
+        bool-cases (before k d.0)
+          (λ lt.
+            let rt : route (e ∷ d ∷ es) k ≡ 0 = grind (lt) in
+            let r1 : kids g lo (Some d.0) rs ≡ Some (change m1 k u) =
+              ih lo (Some d.0) m1 (grind (hc, rt, h1)) (grind (lt, w)) in
+            let r2 : kids g d.0 hi (d ∷ es) ≡ Some m2 = kids-mono f g fg d.0 hi (d ∷ es) m2 h2 in
+            let ka = kids-app g lo hi (relabel e.0 rs) (d ∷ es) (grind (lr)) (grind) in
+            let rel = kids-relabel g e.0 lo (Some d.0) rs in
+            let ch = change-right m1 m2 k u (bounded-above d.0 k hi m2 f2.1 lt) in
+            grind (rt, ka, rel, r1, r2, cd, hm, ch))
+          (λ ge.
+            let rt : route (e ∷ d ∷ es) k ≡ suc (route (d ∷ es) k) = grind (ge) in
+            let x = replace (d ∷ es) (route (d ∷ es) k) rs in
+            let r1 : kids g d.0 hi x ≡ Some (change m2 k u) =
+              kids-edit f g fg ff k u rs c lr ih (d ∷ es) (grind (hc, rt)) d.0 hi m2 h2 (grind (ge, w)) in
+            let sx : sep x ≡ d.0 = sep-replace d es (route (d ∷ es) k) rs lr in
+            let kc = kids-cons g lo hi e x (length-replace (d ∷ es) (route (d ∷ es) k) rs lr) in
+            let r0 : g e.1 lo (Some d.0) ≡ Some m1 = fg e.1 lo (Some d.0) m1 h1 in
+            let ch = change-left m1 m2 k u (bounded-below lo d.0 k m1 f1.1 ge) in
+            grind (rt, kc, sx, r0, r1, cd, hm, ch))))
+
+-- A write only adds pages.
+pub leaf_out-ext : (pg : Pages) (m : Map) → ext pg (leaf_out pg m).0
+leaf_out-ext pg m = bool-cases (leb (length m) cap)
+  (λ c. grind (c, ext-app pg [ Leaf m ]))
+  (λ c. grind (c, ext-app pg [ Leaf (take (length m / 2) m), Leaf (drop (length m / 2) m) ]))
+
+pub branch_out-ext : (pg : Pages) (es : Entries) → ext pg (branch_out pg es).0
+branch_out-ext pg es = bool-cases (leb (length es) cap)
+  (λ c. grind (c, ext-app pg [ Branch es ]))
+  (λ c. grind (c, ext-app pg [ Branch (take (length es / 2) es), Branch (drop (length es / 2) es) ]))
+
+pub edit-ext : (pg : Pages) (n i : ℕ) (k : Bytes) (u : Option Bytes) → ext pg (edit pg n i k u).0
+edit-ext pg zero i k u = (grind, λ j lt. refl)
+edit-ext pg (suc n) i k u = page-cases (get_elem? pg i)
+  (λ e. grind (e))
+  (λ m e. grind (e, leaf_out-ext pg (change m k u)))
+  (λ es e.
+    let r = edit pg n (child es (route es k)) k u in
+    let x : (edit pg (suc n) i k u).0 ≡ (branch_out r.0 (replace es (route es k) r.1)).0 = grind (e) in
+    subst (λ q. ext pg q) (sym x)
+      (ext-trans pg r.0 _ (edit-ext pg n (child es (route es k)) k u) (branch_out-ext r.0 (replace es (route es k) r.1))))
+
+pub get-last : (pg : Pages) (a : Page) → get_elem? (pg ++ [ a ]) (length pg) ≡ Some a
+get-last pg a = at_back pg [ a ] (length pg) 0 (grind)
+
+pub get-last2 : (pg : Pages) (a b : Page) →
+  (get_elem? (pg ++ [ a, b ]) (length pg) ≡ Some a) × (get_elem? (pg ++ [ a, b ]) (suc (length pg)) ≡ Some b)
+get-last2 pg a b = (at_back pg [ a, b ] (length pg) 0 (grind), at_back pg [ a, b ] (suc (length pg)) 1 (grind))
+
+-- A leaf written: one page, or two halves.
+pub leaf_out-ok : (pg : Pages) (m : Map) (lo : Bytes) (hi : Option Bytes) → sorted m ≡ true → bounded lo hi m ≡ true →
+  out pg (leaf_out pg m) lo hi m
+leaf_out-ok pg m lo hi s b = bool-cases (leb (length m) cap)
+  (λ c.
+    let P = pg ++ [ Leaf m ] in
+    let t : tree P (suc (length pg)) (length pg) lo hi ≡ Some m =
+      tree-leaf P (length pg) (length pg) lo hi m (get-last pg (Leaf m)) ∙ grind (s, b) in
+    let r : kids (gk P) lo hi [ ([], length pg) ] ≡ Some m = grind (t, length-append pg [ Leaf m ]) in
+    (leaf_out-ext pg m, grind (c, r)))
+  (λ c.
+    let h = length m / 2 in
+    let A = take h m in
+    let B = drop h m in
+    let sp = first B in
+    let P = pg ++ [ Leaf A, Leaf B ] in
+    let L = length pg in
+    let lt : h < length m = grind (c) in
+    let ge : 1 ≤ h = grind (c) in
+    let tb : bounded [] (Some sp) A ≡ true = take-before-first h m s lt in
+    let lo-s : before lo sp ≡ true = lo-first lo sp hi h m ge lt b tb in
+    let lB : 1 ≤ length B = grind (lt, length-drop h m) in
+    let hi-s : under hi sp ≡ true = under-first lo hi B (bounded-drop lo hi h m b) lB in
+    let bA : bounded lo (Some sp) A ≡ true = bounded-meet lo sp hi A tb (bounded-take lo hi h m b) in
+    let bB : bounded sp hi B ≡ true = from-first lo hi B (sorted-drop h m s) (bounded-drop lo hi h m b) in
+    let g2 = get-last2 pg (Leaf A) (Leaf B) in
+    let tA : tree P (suc L) L lo (Some sp) ≡ Some A =
+      tree-leaf P L L lo (Some sp) A g2.0 ∙ grind (sorted-take h m s, bA) in
+    let tB : tree P (suc (suc L)) (suc L) sp hi ≡ Some B =
+      tree-leaf P (suc L) (suc L) sp hi B g2.1 ∙ grind (sorted-drop h m s, bB) in
+    let lP : length P ≡ suc (suc L) = grind (length-append pg [ Leaf A, Leaf B ]) in
+    let r : kids (gk P) lo hi [ ([], L), (sp, suc L) ] ≡ Some m =
+      grind (lP, tA, tB, lo-s, hi-s, take-append-drop h m) in
+    (leaf_out-ext pg m, grind (c, r)))
+
+-- A branch written: one page, or two halves.
+pub branch_out-ok : (pg : Pages) (es : Entries) (lo : Bytes) (hi : Option Bytes) (M : Map) →
+  kids (gk pg) lo hi es ≡ Some M → out pg (branch_out pg es) lo hi M
+branch_out-ok pg es lo hi M k0 = bool-cases (leb (length es) cap)
+  (λ c.
+    let L = length pg in
+    let P = pg ++ [ Branch es ] in
+    let x : ext pg P = ext-app pg [ Branch es ] in
+    let t : tree P (suc L) L lo hi ≡ Some M =
+      tree-branch P L L lo hi es (get-last pg (Branch es)) ∙
+      kids-mono (gk pg) (under-i P L L) (covers-under pg P x L L (grind) (grind)) lo hi es M k0 in
+    let r : kids (gk P) lo hi [ ([], L) ] ≡ Some M = grind (t, length-append pg [ Branch es ]) in
+    (branch_out-ext pg es, grind (c, r)))
+  (λ c.
+    let h = length es / 2 in
+    let A = take h es in
+    let B = drop h es in
+    let sp = sep B in
+    let L = length pg in
+    let P = pg ++ [ Branch A, Branch B ] in
+    let x : ext pg P = ext-app pg [ Branch A, Branch B ] in
+    let lA : 1 ≤ length A = grind (c, length-take h es) in
+    let lB : 1 ≤ length B = grind (c, length-drop h es) in
+    let ka : kids (gk pg) lo hi (A ++ B) ≡ _ = kids-app (gk pg) lo hi A B lA lB in
+    let k1 : kids (gk pg) lo hi (A ++ B) ≡ Some M = ap (λ q. kids (gk pg) lo hi q) (take-append-drop h es) ∙ k0 in
+    cond-some (before lo sp && under hi sp) (both (kids (gk pg) lo (Some sp) A) (kids (gk pg) sp hi B)) M (sym ka ∙ k1)
+      (λ cs b. both-some (kids (gk pg) lo (Some sp) A) (kids (gk pg) sp hi B) M b
+        (λ MA MB hA hB hm.
+          let g2 = get-last2 pg (Branch A) (Branch B) in
+          let tA : tree P (suc L) L lo (Some sp) ≡ Some MA =
+            tree-branch P L L lo (Some sp) A g2.0 ∙
+            kids-mono (gk pg) (under-i P L L) (covers-under pg P x L L (grind) (grind)) lo (Some sp) A MA hA in
+          let tB : tree P (suc (suc L)) (suc L) sp hi ≡ Some MB =
+            tree-branch P (suc L) (suc L) sp hi B g2.1 ∙
+            kids-mono (gk pg) (under-i P (suc L) (suc L)) (covers-under pg P x (suc L) (suc L) (grind) (grind))
+              sp hi B MB hB in
+          let lP : length P ≡ suc (suc L) = grind (length-append pg [ Branch A, Branch B ]) in
+          let r : kids (gk P) lo hi [ ([], L), (sp, suc L) ] ≡ Some M = grind (lP, tA, tB, cs, hm) in
+          (branch_out-ext pg es, grind (c, r)))))
+
+-- The write of a subtree: its parent's entries hold its map with the key changed.
+pub edit-ok : (n : ℕ) (pg : Pages) (i : ℕ) (lo : Bytes) (hi : Option Bytes) (k : Bytes) (u : Option Bytes) (m : Map) →
+  tree pg n i lo hi ≡ Some m → within lo hi k ≡ true → out pg (edit pg n i k u) lo hi (change m k u)
+edit-ok zero pg i lo hi k u m h w = absurd (grind (h))
+edit-ok (suc n) pg i lo hi k u m h w = page-cases (get_elem? pg i)
+  (λ e. absurd (grind (h, tree-none pg (suc n) i lo hi e)))
+  (λ lm e.
+    let h2 = tree-leaf pg n i lo hi lm e in
+    cond-some (sorted lm && bounded lo hi lm) (Some lm) m (sym h2 ∙ h)
+      (λ c s.
+        let q : lm ≡ m = grind (s) in
+        let sm : sorted m ≡ true = grind (c, q) in
+        let bm : bounded lo hi m ≡ true = grind (c, q) in
+        let o = leaf_out-ok pg (change m k u) lo hi (sorted-change m k u sm) (bounded-change lo hi m k u bm w) in
+        let x : edit pg (suc n) i k u ≡ leaf_out pg (change m k u) = grind (e, q) in
+        subst (λ r. out pg r lo hi (change m k u)) (sym x) o))
+  (λ es e.
+    let j = route es k in
+    let c = child es j in
+    let r = edit pg n c k u in
+    let hk : kids (under-i pg n i) lo hi es ≡ Some m = sym (tree-branch pg n i lo hi es e) ∙ h in
+    let lt : i < length pg = at_bound pg i e in
+    let xr : ext pg r.0 = edit-ext pg n c k u in
+    let ch = kids-child (under-i pg n i) k lo hi es m hk w in
+    let lr : 1 ≤ length r.1 =
+      cond-some (ltb c i) (tree pg n c ch.0 ch.1) ch.2 ch.3
+        (λ _ t. kids-nonempty (gk r.0) ch.0 ch.1 r.1 _ (edit-ok n pg c ch.0 ch.1 k u ch.2 t ch.4).1) in
+    let ih : (l : Bytes) (h3 : Option Bytes) (mc : Map) → under-i pg n i c l h3 ≡ Some mc → within l h3 k ≡ true →
+        kids (gk r.0) l h3 r.1 ≡ Some (change mc k u) =
+      λ l h3 mc g w3. cond-some (ltb c i) (tree pg n c l h3) mc g (λ _ t. (edit-ok n pg c l h3 k u mc t w3).1) in
+    let ke : kids (gk r.0) lo hi (replace es j r.1) ≡ Some (change m k u) =
+      kids-edit (under-i pg n i) (gk r.0) (covers-old pg r.0 xr n i lt) (under-i-fair pg n i) k u r.1 c lr ih
+        es refl lo hi m hk w in
+    let o = branch_out-ok r.0 (replace es j r.1) lo hi (change m k u) ke in
+    let x : edit pg (suc n) i k u ≡ branch_out r.0 (replace es j r.1) = grind (e) in
+    subst (λ q. out pg q lo hi (change m k u)) (sym x) (ext-trans pg r.0 _ xr o.0, o.1))
+
+pub entries-cases : {R : Type 0} (es : Entries) → (es ≡ [] → R) → ((x : Bytes × ℕ) → es ≡ x ∷ [] → R) →
+  ((x y : Bytes × ℕ) (rest : Entries) → es ≡ x ∷ y ∷ rest → R) → R
+entries-cases [] a b c = a refl
+entries-cases (x ∷ []) a b c = b x refl
+entries-cases (x ∷ y ∷ rest) a b c = c x y rest refl
+
+pub within-all : (k : Bytes) → within [] None k ≡ true
+within-all k = grind (before-nil k)
+
+-- The theorem of a write: what the new root holds is what the old one held, with `k` changed by `u`.
+pub content-write : (pg : Pages) (r : ℕ) (k : Bytes) (u : Option Bytes) (m : Map) → content pg r ≡ Some m →
+  content (write pg r k u).0 (write pg r k u).1 ≡ Some (change m k u)
+content-write pg r k u m h =
+  let e = edit pg (suc r) r k u in
+  let o : out pg e [] None (change m k u) = edit-ok (suc r) pg r [] None k u m h (within-all k) in
+  entries-cases e.1
+    (λ z. absurd (grind (o.1, z)))
+    (λ x z.
+      let g : gk e.0 x.1 [] None ≡ Some (change m k u) = grind (o.1, z) in
+      cond-some (ltb x.1 (length e.0)) (tree e.0 (suc x.1) x.1 [] None) (change m k u) g
+        (λ _ t. let w : write pg r k u ≡ (e.0, x.1) = grind (z) in grind (w, t)))
+    (λ x y rest z.
+      let L = length e.0 in
+      let P = e.0 ++ [ Branch e.1 ] in
+      let xe : ext e.0 P = ext-app e.0 [ Branch e.1 ] in
+      let t : tree P (suc L) L [] None ≡ Some (change m k u) =
+        tree-branch P L L [] None e.1 (get-last e.0 (Branch e.1)) ∙
+        kids-mono (gk e.0) (under-i P L L) (covers-under e.0 P xe L L (grind) (grind)) [] None e.1 _ o.1 in
+      let w : write pg r k u ≡ (P, L) = grind (z) in
+      grind (w, t))
+
+-- What a search finds, and what a walk gives.
+pub content-look : (pg : Pages) (r : ℕ) (k : Bytes) (m : Map) → content pg r ≡ Some m → look pg (suc r) r k ≡ get m k
+content-look pg r k m h = look-tree pg (suc r) r [] None m k h
+
+pub content-walk : (pg : Pages) (r : ℕ) (m : Map) → content pg r ≡ Some m → walk pg (suc r) r ≡ m
+content-walk pg r m h = walk-tree pg (suc r) r [] None m h
+
+pub content-sorted : (pg : Pages) (r : ℕ) (m : Map) → content pg r ≡ Some m → sorted m ≡ true
+content-sorted pg r m h = (tree-fair pg (suc r) r [] None m h).0
+
+-- The old root holds what it held: a write only adds pages.
+pub content-old : (pg : Pages) (r : ℕ) (k : Bytes) (u : Option Bytes) (m : Map) → content pg r ≡ Some m →
+  content (write pg r k u).0 r ≡ Some m
+content-old pg r k u m h =
+  let e = edit pg (suc r) r k u in
+  let x1 : ext pg e.0 = edit-ext pg (suc r) r k u in
+  let x2 : ext e.0 (write pg r k u).0 = bool-cases (eqb (length e.1) 1)
+    (λ c. let w : (write pg r k u).0 ≡ e.0 = grind (c) in subst (λ q. ext e.0 q) (sym w) (grind, λ j lt. refl))
+    (λ c. grind (c, ext-app e.0 [ Branch e.1 ])) in
+  tree-ext pg (write pg r k u).0 (ext-trans pg e.0 _ x1 x2) (suc r) r [] None m h

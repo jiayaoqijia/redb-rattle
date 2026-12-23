@@ -1,0 +1,48 @@
+// Copyright 2026 The redb-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A store in memory: a write transaction fills a table and commits, and a read transaction reads it back. `put_back`
+//! proves, from the library's theorems, that a key reads back the value just written, and that every other key of
+//! the table keeps its value.
+
+#![targets("x86_64-linux")]
+
+use redb::{Database, MemStorage, Storage, Table, WriteTransaction};
+
+ghost { from Rattle.redb.specs use same, get, tview, tpre };
+
+/// Writes `k = v` in table `t`, and reads `k` back: it gives `v`, and no other key of the table changes.
+#[total]
+pub fn put_back<S: Storage + Drop>(tx: &mut WriteTransaction<S>, t: &Table, k: &[u8], v: &[u8]) -> Option<Vec<u8>>
+    ensures back { result ≡ Some v.now }
+    ensures others {
+        (j : List ℕ) → same j k.now ≡ false →
+          get (tview (tpre t.now) tx.new.2) j ≡ get (tview (tpre t.now) tx.old.2) j
+    }
+{
+    tx.insert(t, k, v);
+    tx.get(t, k)
+}
+
+#[unconfined]
+fn main() {
+    let db = match Database::create(MemStorage::new()) {
+        Ok(db) => db,
+        Err(_) => return,
+    };
+    let mut tx = db.begin_write();
+    let fruit = tx.open_table(b"fruit");
+    let back = put_back(&mut tx, &fruit, b"apple", b"red");
+    tx.insert(&fruit, b"banana", b"yellow");
+    tx.insert(&fruit, b"cherry", b"dark red");
+    let (db, done) = tx.commit();
+    println!("put apple, read back {:?}; commit ok: {}", back.map(|v| String::from_utf8_lossy(&v).to_string()), done.is_ok());
+    let rx = db.begin_read();
+    if let Ok(t) = rx.open_table(b"fruit") {
+        for (k, v) in rx.range(&t, b"b", &None) {
+            println!("{} = {}", String::from_utf8_lossy(&k), String::from_utf8_lossy(&v));
+        }
+    }
+    let bytes = db.storage().contents();
+    println!("the store is {} bytes", bytes.len());
+}

@@ -1,0 +1,566 @@
+-- Copyright 2026 The redb-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The content of a table: its pairs of key and value, sorted by key with no key twice. Keys and values are byte
+-- strings, compared byte by byte as the crate compares `&[u8]`.
+
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, Result, Ok, Err, [], cond, eqb, false, leb, length, ltb, not, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌⊎◌,
+    ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, take, drop, ◌/◌, ◌%◌, ◌*◌, ◌^◌, bit_xor, ⊤
+from native.List use get_elem?, set
+from Rattle.redb.types use Page, Leaf, Branch, Error, Io, Corrupted, Broken, NoTable, Full, Event, Write, Sync
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+-- `a` comes before `b`: shorter prefix first, then by the first byte that differs.
+abbrev pub before : Bytes → Bytes → Bool
+before [] [] = false
+before [] (y ∷ ys) = true
+before (x ∷ xs) [] = false
+before (x ∷ xs) (y ∷ ys) = ltb x y || (eqb x y && before xs ys)
+
+abbrev pub same : Bytes → Bytes → Bool
+same [] [] = true
+same [] (y ∷ ys) = false
+same (x ∷ xs) [] = false
+same (x ∷ xs) (y ∷ ys) = eqb x y && same xs ys
+
+abbrev pub Map : Type 0
+Map = List (Bytes × Bytes)
+
+-- Every key of `m` comes after `k`.
+abbrev pub above : Bytes → Map → Bool
+above k [] = true
+above k (p ∷ ps) = before k p.0 && above k ps
+
+abbrev pub sorted : Map → Bool
+sorted [] = true
+sorted (p ∷ ps) = above p.0 ps && sorted ps
+
+abbrev pub get : Map → Bytes → Option Bytes
+get [] k = None
+get (p ∷ ps) k = cond (same p.0 k) (Some p.1) (get ps k)
+
+-- `m` with `k` mapped to `v`, in its place.
+abbrev pub put : Map → Bytes → Bytes → Map
+put [] k v = [ (k, v) ]
+put (p ∷ ps) k v = cond (same p.0 k) ((k, v) ∷ ps) (cond (before k p.0) ((k, v) ∷ p ∷ ps) (p ∷ put ps k v))
+
+abbrev pub del : Map → Bytes → Map
+del [] k = []
+del (p ∷ ps) k = cond (same p.0 k) ps (p ∷ del ps k)
+
+-- `k` comes before `hi`, or there is no `hi`.
+abbrev pub under : Option Bytes → Bytes → Bool
+under None k = true
+under (Some hi) k = before k hi
+
+-- `k` is at least `lo` and before `hi`.
+abbrev pub within : Bytes → Option Bytes → Bytes → Bool
+within lo hi k = not (before k lo) && under hi k
+
+-- The pairs whose key is at least `lo` and before `hi`, in order.
+abbrev pub range : Map → Bytes → Option Bytes → Map
+range [] lo hi = []
+range (p ∷ ps) lo hi = cond (within lo hi p.0) (p ∷ range ps lo hi) (range ps lo hi)
+
+-- Every key of `m` is at least `lo` and before `hi`.
+abbrev pub bounded : Bytes → Option Bytes → Map → Bool
+bounded lo hi [] = true
+bounded lo hi (p ∷ ps) = within lo hi p.0 && bounded lo hi ps
+
+-- The tree. Pages stand in a list, and a page names its children by their place in it. A leaf holds pairs; a branch
+-- holds entries of a separator and a child. The first child takes the keys before the second separator, the last
+-- those from its own separator on, and each other those from its separator to the next; the first separator is not
+-- used. A child stands before its parent in the list, so a write only ever adds pages after the old ones.
+
+abbrev pub Entries : Type 0
+Entries = List (Bytes × ℕ)
+
+abbrev pub Pages : Type 0
+Pages = List Page
+
+-- The most pairs in a leaf and entries in a branch; one more and it splits in two.
+abbrev pub cap : ℕ
+cap = 16
+
+mod _ {R : Type 0} where
+  abbrev pub pcase : Option Page → R → (Map → R) → (Entries → R) → R
+  pcase None z f g = z
+  pcase (Some (Leaf m)) z f g = f m
+  pcase (Some (Branch es)) z f g = g es
+
+mod _ {A : Type 0} where
+  abbrev pub both : Option (List A) → Option (List A) → Option (List A)
+  both None b = None
+  both (Some a) None = None
+  both (Some a) (Some b) = Some (a ++ b)
+
+-- What the children of a branch hold, in order, when each holds what its bounds allow.
+abbrev pub walks : (ℕ → Map) → Entries → Map
+walks f [] = []
+walks f (e ∷ es) = f e.1 ++ walks f es
+
+abbrev pub kids : (ℕ → Bytes → Option Bytes → Option Map) → Bytes → Option Bytes → Entries → Option Map
+kids f lo hi [] = None
+kids f lo hi (e ∷ []) = f e.1 lo hi
+kids f lo hi (e ∷ d ∷ es) = cond (before lo d.0 && under hi d.0) (both (f e.1 lo (Some d.0)) (kids f d.0 hi (d ∷ es))) None
+
+-- What the tree at page `i` holds, if it is a tree whose keys are at least `lo` and before `hi`: its leaves sorted,
+-- each key within the bounds that the separators above it give, and each child before its parent. `n` bounds the
+-- depth; `i + 1` is always enough.
+abbrev pub tree : Pages → ℕ → ℕ → Bytes → Option Bytes → Option Map
+tree pg zero i lo hi = None
+tree pg (suc n) i lo hi = pcase (get_elem? pg i) None
+  (λ m. cond (sorted m && bounded lo hi m) (Some m) None)
+  (λ es. kids (λ c l h. cond (ltb c i) (tree pg n c l h) None) lo hi es)
+
+-- The place of the child that `k` goes to: the first whose next separator is after `k`, or the last.
+abbrev pub route : Entries → Bytes → ℕ
+route [] k = 0
+route (e ∷ []) k = 0
+route (e ∷ d ∷ es) k = cond (before k d.0) 0 (suc (route (d ∷ es) k))
+
+abbrev pub child : Entries → ℕ → ℕ
+child [] j = 0
+child (e ∷ es) zero = e.1
+child (e ∷ es) (suc j) = child es j
+
+-- What a search for `k` from page `i` finds, going down by `route`.
+abbrev pub look : Pages → ℕ → ℕ → Bytes → Option Bytes
+look pg zero i k = None
+look pg (suc n) i k = pcase (get_elem? pg i) None (λ m. get m k) (λ es. look pg n (child es (route es k)) k)
+
+-- What a walk of the tree from page `i` gives, in order.
+abbrev pub walk : Pages → ℕ → ℕ → Map
+walk pg zero i = []
+walk pg (suc n) i = pcase (get_elem? pg i) [] (λ m. m) (λ es. walks (λ c. walk pg n c) es)
+
+-- `m` with `k` mapped to `v` if `u` is `Some v`, or without `k` if `u` is `None`.
+abbrev pub change : Map → Bytes → Option Bytes → Map
+change m k None = del m k
+change m k (Some v) = put m k v
+
+-- The key of the first pair, the first key after a split.
+abbrev pub first : Map → Bytes
+first [] = []
+first (p ∷ ps) = p.0
+
+abbrev pub sep : Entries → Bytes
+sep [] = []
+sep (e ∷ es) = e.0
+
+-- A write. Copy on write: the pages on the way down from the root are written again as new pages at the end of the
+-- list, and no old page changes. The result is the new list and one or two entries for the parent: two when a page
+-- has more than `cap` pairs or entries and splits in two halves. The first entry's separator is left empty, for the
+-- parent to keep its own.
+
+abbrev pub leaf_out : Pages → Map → Pages × Entries
+leaf_out pg m = cond (leb (length m) cap)
+  (pg ++ [ Leaf m ], [ ([], length pg) ])
+  (pg ++ [ Leaf (take (length m / 2) m), Leaf (drop (length m / 2) m) ],
+    [ ([], length pg), (first (drop (length m / 2) m), suc (length pg)) ])
+
+abbrev pub branch_out : Pages → Entries → Pages × Entries
+branch_out pg es = cond (leb (length es) cap)
+  (pg ++ [ Branch es ], [ ([], length pg) ])
+  (pg ++ [ Branch (take (length es / 2) es), Branch (drop (length es / 2) es) ],
+    [ ([], length pg), (sep (drop (length es / 2) es), suc (length pg)) ])
+
+-- The entries with the one at `j` put in place of the new ones, which keep its separator.
+abbrev pub relabel : Bytes → Entries → Entries
+relabel s [] = []
+relabel s (e ∷ es) = (s, e.1) ∷ es
+
+abbrev pub replace : Entries → ℕ → Entries → Entries
+replace [] j rs = rs
+replace (e ∷ es) zero rs = relabel e.0 rs ++ es
+replace (e ∷ es) (suc j) rs = e ∷ replace es j rs
+
+abbrev pub edit : Pages → ℕ → ℕ → Bytes → Option Bytes → Pages × Entries
+edit pg zero i k u = (pg, [])
+edit pg (suc n) i k u = pcase (get_elem? pg i) (pg, [])
+  (λ m. leaf_out pg (change m k u))
+  (λ es. let r : Pages × Entries = edit pg n (child es (route es k)) k u in branch_out r.0 (replace es (route es k) r.1))
+
+-- The new root: the one entry's page, or a new branch over the two.
+abbrev pub root_of : Pages × Entries → Pages × ℕ
+root_of r = cond (eqb (length r.1) 1) (r.0, child r.1 0) (r.0 ++ [ Branch r.1 ], length r.0)
+
+-- The pages and root of a store; a store's root is its last page or before it.
+abbrev pub write : Pages → ℕ → Bytes → Option Bytes → Pages × ℕ
+write pg r k u = root_of (edit pg (suc r) r k u)
+
+-- What the store whose root is page `r` holds, if it is a tree.
+abbrev pub content : Pages → ℕ → Option Map
+content pg r = tree pg (suc r) r [] None
+
+-- The file. Numbers are 8 bytes, the low byte first. A byte string is its length and then its bytes. A leaf is the
+-- byte 0, the number of pairs and each key and value; a branch is the byte 1, the number of entries and each
+-- separator and child. Pages stand one after another from byte 72 on.
+
+mod _ {A B : Type 0} where
+  abbrev pub ocase : Option A → B → (A → B) → B
+  ocase None z f = z
+  ocase (Some a) z f = f a
+
+abbrev pub le : ℕ → ℕ → Bytes
+le zero n = []
+le (suc k) n = (n % 256) ∷ le k (n / 256)
+
+abbrev pub u64 : ℕ → Bytes
+u64 n = le 8 n
+
+abbrev pub rd : ℕ → Bytes → Option (ℕ × Bytes)
+rd zero bs = Some (0, bs)
+rd (suc k) [] = None
+rd (suc k) (b ∷ bs) = ocase (rd k bs) None (λ x. Some (b + 256 * x.0, x.1))
+
+abbrev pub encb : Bytes → Bytes
+encb s = u64 (length s) ++ s
+
+abbrev pub rdb : Bytes → Option (Bytes × Bytes)
+rdb bs = ocase (rd 8 bs) None (λ x. cond (leb x.0 (length x.1)) (Some (take x.0 x.1, drop x.0 x.1)) None)
+
+abbrev pub encpairs : Map → Bytes
+encpairs [] = []
+encpairs (p ∷ ps) = encb p.0 ++ encb p.1 ++ encpairs ps
+
+abbrev pub encents : Entries → Bytes
+encents [] = []
+encents (e ∷ es) = encb e.0 ++ u64 e.1 ++ encents es
+
+abbrev pub encp : Page → Bytes
+encp (Leaf m) = 0 ∷ (u64 (length m) ++ encpairs m)
+encp (Branch es) = 1 ∷ (u64 (length es) ++ encents es)
+
+abbrev pub encpages : Pages → Bytes
+encpages [] = []
+encpages (p ∷ ps) = encp p ++ encpages ps
+
+abbrev pub dpairs : ℕ → Bytes → Option (Map × Bytes)
+dpairs zero bs = Some ([], bs)
+dpairs (suc n) bs = ocase (rdb bs) None (λ x. ocase (rdb x.1) None (λ y.
+  ocase (dpairs n y.1) None (λ z. Some ((x.0, y.0) ∷ z.0, z.1))))
+
+abbrev pub dents : ℕ → Bytes → Option (Entries × Bytes)
+dents zero bs = Some ([], bs)
+dents (suc n) bs = ocase (rdb bs) None (λ x. ocase (rd 8 x.1) None (λ y.
+  ocase (dents n y.1) None (λ z. Some ((x.0, y.0) ∷ z.0, z.1))))
+
+abbrev pub dpage : Bytes → Option (Page × Bytes)
+dpage [] = None
+dpage (t ∷ bs) = cond (eqb t 0)
+  (ocase (rd 8 bs) None (λ x. ocase (dpairs x.0 x.1) None (λ y. Some (Leaf y.0, y.1))))
+  (cond (eqb t 1)
+    (ocase (rd 8 bs) None (λ x. ocase (dents x.0 x.1) None (λ y. Some (Branch y.0, y.1))))
+    None)
+
+abbrev pub dpages : ℕ → Bytes → Option (Pages × Bytes)
+dpages zero bs = Some ([], bs)
+dpages (suc n) bs = ocase (dpage bs) None (λ x. ocase (dpages n x.1) None (λ y. Some (x.0 ∷ y.0, y.1)))
+
+-- Every number of a page fits in 8 bytes.
+abbrev pub most : ℕ
+most = 2 ^ 64 - 1
+
+abbrev pub fitpairs : Map → Bool
+fitpairs [] = true
+fitpairs (p ∷ ps) = leb (length p.0) most && leb (length p.1) most && fitpairs ps
+
+abbrev pub fitents : Entries → Bool
+fitents [] = true
+fitents (e ∷ es) = leb (length e.0) most && leb e.1 most && fitents es
+
+abbrev pub fits : Page → Bool
+fits (Leaf m) = leb (length m) most && fitpairs m
+fits (Branch es) = leb (length es) most && fitents es
+
+abbrev pub fitall : Pages → Bool
+fitall [] = true
+fitall (p ∷ ps) = fits p && fitall ps
+
+-- A commit slot: the transaction's number, the root, the number of pages, and a checksum of the three. The checksum
+-- is 64-bit FNV-1a over their 24 bytes.
+abbrev pub fnv : ℕ → Bytes → ℕ
+fnv h [] = h
+fnv h (b ∷ bs) = fnv (bit_xor h b * 1099511628211 % 2 ^ 64) bs
+
+abbrev pub cks : ℕ → ℕ → ℕ → ℕ
+cks t r c = fnv 14695981039346656037 (u64 t ++ u64 r ++ u64 c)
+
+abbrev pub encslot : ℕ → ℕ → ℕ → Bytes
+encslot t r c = u64 t ++ u64 r ++ u64 c ++ u64 (cks t r c)
+
+abbrev pub dslot : Bytes → Option (ℕ × ℕ × ℕ)
+dslot bs = ocase (rd 8 bs) None (λ t. ocase (rd 8 t.1) None (λ r. ocase (rd 8 r.1) None (λ c.
+  ocase (rd 8 c.1) None (λ x. cond (eqb x.0 (cks t.0 r.0 c.0)) (Some (t.0, r.0, c.0)) None))))
+
+abbrev pub magic : Bytes
+magic = [ 114, 100, 98, 114, 97, 116, 116, 108 ]
+
+-- Where slot `j` starts, and its bytes.
+abbrev pub slot_off : ℕ → ℕ
+slot_off j = 8 + 32 * j
+
+abbrev pub slot_at : Bytes → ℕ → Bytes
+slot_at f j = take 32 (drop (slot_off j) f)
+
+abbrev pub start : ℕ
+start = 72
+
+-- The slot that a reader takes: of those whose checksum holds, the one with the larger number, and slot 0 of two
+-- with the same.
+abbrev pub pick : Option (ℕ × ℕ × ℕ) → Option (ℕ × ℕ × ℕ) → Option (ℕ × ℕ × ℕ × ℕ)
+pick None None = None
+pick (Some a) None = Some (0, a.0, a.1, a.2)
+pick None (Some b) = Some (1, b.0, b.1, b.2)
+pick (Some a) (Some b) = cond (leb b.0 a.0) (Some (0, a.0, a.1, a.2)) (Some (1, b.0, b.1, b.2))
+
+-- A state of the store: the slot in use, the transaction's number, the root, the pages, and where they end.
+abbrev pub State : Type 0
+State = ℕ × ℕ × ℕ × Pages × ℕ
+
+-- What a file's bytes hold, if they hold a store: the slot that `pick` takes, with its pages and a tree at its root.
+abbrev pub opened : Bytes → Option State
+opened f = cond (same (take 8 f) magic)
+  (ocase (pick (dslot (slot_at f 0)) (dslot (slot_at f 1))) None (λ s.
+    ocase (dpages s.3 (drop start f)) None (λ x.
+      cond (ltb s.2 s.3)
+        (ocase (content x.0 s.2) None (λ m. Some (s.0, s.1, s.2, x.0, length f - length x.1)))
+        None)))
+  None
+
+-- What the store in a file holds.
+abbrev pub held : Bytes → Option Map
+held f = ocase (opened f) None (λ d. content d.3 d.2)
+
+-- A write of `bs` at `off`, past the end if need be.
+abbrev pub put_at : Bytes → ℕ → Bytes → Bytes
+put_at f off bs = take off f ++ bs ++ drop (off + length bs) f
+
+-- A commit of the pages `pg` with root `r`, from the state `d` of a file. Two writes, each followed by a sync: the
+-- new pages after the old ones, and then the slot not in use, with the next number.
+abbrev pub other : ℕ → ℕ
+other j = cond (eqb j 0) 1 0
+
+abbrev pub new_pages : State → Pages → Bytes
+new_pages d pg = encpages (drop (length d.3) pg)
+
+abbrev pub new_slot : State → Pages → ℕ → Bytes
+new_slot d pg r = encslot (suc d.1) r (length pg)
+
+-- What the code's decoders give: a value and the place after it, for a decoder of the specs that gives the value
+-- and the rest of the bytes.
+mod _ {A : Type 0} where
+  abbrev pub Reads : Option (A × ℕ) → Bytes → Option (A × Bytes) → Type 0
+  Reads None bs o = o ≡ None
+  Reads (Some r) bs o = o ≡ Some (r.0, drop r.1 bs)
+
+  abbrev pub Fits : Option (A × ℕ) → Bytes → Type 0
+  Fits None bs = ⊤
+  Fits (Some r) bs = r.1 ≤ length bs
+
+-- What the children of page `i` hold, as `tree` asks of them.
+abbrev pub kid : Pages → ℕ → ℕ → ℕ → Bytes → Option Bytes → Option Map
+kid pg n i = λ c l h. cond (ltb c i) (tree pg n c l h) None
+
+-- The store's own key for key `k` of table `name`: the name as a byte string, then 1, then `k`. The name, then 0,
+-- marks that the table is there.
+abbrev pub tpre : Bytes → Bytes
+tpre name = encb name ++ [ 1 ]
+
+abbrev pub tmark : Bytes → Bytes
+tmark name = encb name ++ [ 0 ]
+
+-- What a table holds of the store's map: the pairs whose key starts with `p`, with that start taken off.
+abbrev pub tview : Bytes → Map → Map
+tview p [] = []
+tview p (x ∷ m) = cond (same (take (length p) x.0) p) ((drop (length p) x.0, x.1) ∷ tview p m) (tview p m)
+
+-- A new store: slot 0 at transaction 1 and slot 1 at transaction 0, both with one empty leaf at the root.
+abbrev pub fresh : Bytes
+fresh = magic ++ encslot 1 0 1 ++ encslot 0 0 1 ++ encpages [ Leaf [] ]
+
+-- What a store holds, if it is one.
+abbrev pub mapof : Pages → ℕ → Map
+mapof pg r = ocase (content pg r) [] (λ m. m)
+
+-- What a read of all the bytes gives: the bytes, unless the storage can fail.
+abbrev pub ReadAll : Bytes → Bool → Result Bytes Error → Type 0
+ReadAll b faulty (Ok v) = v ≡ b
+ReadAll b faulty (Err e) = (faulty ≡ true) × (e ≡ Io)
+
+-- What a write gives: the bytes with `bs` at `off`, and the write in the history. After an error, what reads see is
+-- not known, and the write is in the history too, since it may have written any part of `bs`.
+abbrev pub Wrote : Bytes → List Event → ℕ → Bytes → Bool → Result ⊤ Error → Bytes → List Event → Type 0
+Wrote b l off bs faulty (Ok _) b2 l2 = (b2 ≡ put_at b off bs) × (l2 ≡ l ++ [ Write off bs ])
+Wrote b l off bs faulty (Err e) b2 l2 = (faulty ≡ true) × (e ≡ Io) × (l2 ≡ l ++ [ Write off bs ])
+
+-- What a sync gives: a sync in the history. After an error, nothing: the history says nothing more was synced.
+abbrev pub Synced : Bytes → List Event → Bool → Result ⊤ Error → Bytes → List Event → Type 0
+Synced b l faulty (Ok _) b2 l2 = (b2 ≡ b) × (l2 ≡ l ++ [ Sync ])
+Synced b l faulty (Err e) b2 l2 = (faulty ≡ true) × (e ≡ Io) × (b2 ≡ b) × (l2 ≡ l)
+
+-- Crashes. A crash keeps what the last sync of the history made durable, and of each write after it, nothing, all of
+-- it, or any shorter run of any bytes in its place: it lands torn. Writes land in their order, and change no byte
+-- outside their range.
+
+-- Writes, as offsets and bytes.
+abbrev pub Ws : Type 0
+Ws = List (ℕ × Bytes)
+
+abbrev pub runw : Bytes → Ws → Bytes
+runw d [] = d
+runw d (w ∷ ws) = runw (put_at d w.0 w.1) ws
+
+-- What a history leaves: the bytes that its last sync made durable, from `d`, and the writes after that sync.
+abbrev pub go : Bytes → Ws → List Event → Bytes × Ws
+go d w [] = (d, w)
+go d w (Write o b ∷ es) = go d (w ++ [ (o, b) ]) es
+go d w (Sync ∷ es) = go (runw d w) [] es
+
+-- How the writes after the last sync land: for each, `None` for not at all, or `Some t` for `t` in its place.
+abbrev pub land : Bytes → Ws → List (Option Bytes) → Bytes
+land d [] cs = d
+land d (w ∷ ws) [] = land d ws []
+land d (w ∷ ws) (None ∷ cs) = land d ws cs
+land d (w ∷ ws) (Some t ∷ cs) = land (put_at d w.0 t) ws cs
+
+-- A landing is one that a crash can leave: no write lands longer than it is.
+abbrev pub fitsw : Ws → List (Option Bytes) → Bool
+fitsw [] cs = true
+fitsw (w ∷ ws) [] = true
+fitsw (w ∷ ws) (None ∷ cs) = fitsw ws cs
+fitsw (w ∷ ws) (Some t ∷ cs) = leb (length t) (length w.1) && fitsw ws cs
+
+-- The bytes that a crash leaves after the history `es`, from bytes `b` that were durable, landing as `cs` says.
+abbrev pub image : Bytes → List Event → List (Option Bytes) → Bytes
+image b es cs = land (go b [] es).0 (go b [] es).1 cs
+
+-- What reads see after the history `es`, from `b`.
+abbrev pub run : Bytes → List Event → Bytes
+run b [] = b
+run b (Write o x ∷ es) = run (put_at b o x) es
+run b (Sync ∷ es) = run b es
+
+-- Each write of `es` starts within the bytes before it.
+abbrev pub inb : Bytes → List Event → Bool
+inb b [] = true
+inb b (Write o x ∷ es) = leb o (length b) && inb (put_at b o x) es
+inb b (Sync ∷ es) = inb b es
+
+-- The last event of a history is a sync.
+abbrev pub settled_from : Bool → List Event → Bool
+settled_from s [] = s
+settled_from s (Write o x ∷ es) = settled_from false es
+settled_from s (Sync ∷ es) = settled_from true es
+
+abbrev pub settled : List Event → Bool
+settled l = settled_from false l
+
+-- What doing events gives: all of them, or an error.
+abbrev pub Ran : Bytes → List Event → Bool → Result ⊤ Error × ℕ → Bytes → Type 0
+Ran b es faulty (Ok _, n) b2 = (n ≡ length es) × (b2 ≡ run b es)
+Ran b es faulty (Err e, n) b2 = (faulty ≡ true) × (e ≡ Io) × (n ≤ length es)
+
+-- The events of a commit: the new pages at the end of the old ones, a sync, the new slot over the slot not in use,
+-- and a sync.
+abbrev pub commit_evs : ℕ → Bytes → ℕ → Bytes → List Event
+commit_evs e out at sb = [ Write e out, Sync, Write at sb, Sync ]
+
+-- What is assumed of a slot that a crash leaves: it fails its checksum, or it is the old slot `j` of `b`, or the new
+-- slot `ns`. A torn slot is found only by its checksum, and this takes it to fail.
+abbrev pub SlotLands : Bytes → ℕ → Bytes → Bytes → Type 0
+SlotLands b j ns t = (dslot t ≡ None) ⊎ ((t ≡ slot_at b j) ⊎ (t ≡ ns))
+
+-- A store in memory is good if its root holds a tree, and, unless an error broke it, the storage holds just its
+-- state and all of that is synced.
+abbrev pub Good : Bytes → List Event → Bool → State → Type 0
+Good b l broken d = (content d.3 d.2 ≢ None) × (broken ≡ false → (opened b ≡ Some d) × (settled l ≡ true))
+
+
+-- What `open` gives, in the order in which it finds errors: a read that fails, then bytes that hold no store.
+mod _ {S : Type 0} where
+  abbrev pub Opened : Bytes → Bool → Result (S × State × Map × Bool) Error → Type 0
+  Opened b faulty (Ok db) = (opened b ≡ Some db.1) × (db.2 ≡ mapof db.1.3 db.1.2) × (db.3 ≡ false)
+  Opened b faulty (Err Io) = faulty ≡ true
+  Opened b faulty (Err Corrupted) = opened b ≡ None
+  Opened b faulty (Err Broken) = ⊥
+  Opened b faulty (Err NoTable) = ⊥
+  Opened b faulty (Err Full) = ⊥
+
+-- The state of a new store.
+abbrev pub fresh_state : State
+fresh_state = (0, 1, 0, [ Leaf [] ], length fresh)
+
+-- What `create` gives, in the order in which it finds errors: a sync or a read that fails; then the store that the
+-- bytes hold, a new store if the bytes are a start of a new store's bytes, none included, as a crash during the first
+-- write of `create` can leave them (or an error from its write or sync), or else an error.
+mod _ {S : Type 0} where
+  abbrev pub Created : Bytes → Bool → Result (S × State × Map × Bool) Error → Type 0
+  Created b faulty (Ok db) =
+    ((opened b ≡ Some db.1) ⊎ ((take (length b) fresh ≡ b) × (db.1 ≡ fresh_state))) × (db.2 ≡ mapof db.1.3 db.1.2) ×
+    (db.3 ≡ false)
+  Created b faulty (Err Io) = faulty ≡ true
+  Created b faulty (Err Corrupted) = (opened b ≡ None) × (take (length b) fresh ≢ b)
+  Created b faulty (Err Broken) = ⊥
+  Created b faulty (Err NoTable) = ⊥
+  Created b faulty (Err Full) = ⊥
+
+-- What opening a table in a read transaction gives: the table if a write transaction has opened it.
+abbrev pub TableOpened : Map → Bytes → Result Bytes Error → Type 0
+TableOpened m name (Ok t) = (t ≡ name) × (get m (tmark name) ≢ None)
+TableOpened m name (Err NoTable) = get m (tmark name) ≡ None
+TableOpened m name (Err Io) = ⊥
+TableOpened m name (Err Corrupted) = ⊥
+TableOpened m name (Err Broken) = ⊥
+TableOpened m name (Err Full) = ⊥
+
+-- What opening a table in a write transaction does: it marks the table as there, if it was not.
+abbrev pub topen : Map → Bytes → Map
+topen m name = ocase (get m (tmark name)) (put m (tmark name) []) (λ _. m)
+
+-- What `commit` gives, in the order in which it finds errors. `tx` is the transaction; `b0` and `b2` what the storage
+-- holds before and after. On Ok the storage holds `b0` with the new pages written at the old end and the new slot
+-- written over the slot not in use, and that opens to the new state. A failed write or sync breaks the store: it then
+-- takes no more commits, and holds the last commit.
+mod _ {S : Type 0} where
+  abbrev pub Committing : (S × State × Map × Bool × Pages × ℕ) → Bytes → Bytes → Bool →
+    (S × State × Map × Bool) × Result ⊤ Error → Type 0
+  Committing tx b0 b2 faulty (db, Ok _) = (tx.3 ≡ false) ×
+    (db.1 ≡ (other tx.1.0, suc tx.1.1, tx.5, tx.4, tx.1.4 + length (encpages (drop (length tx.1.3) tx.4)))) ×
+    (b2 ≡ put_at (put_at b0 tx.1.4 (encpages (drop (length tx.1.3) tx.4))) (slot_off (other tx.1.0))
+      (encslot (suc tx.1.1) tx.5 (length tx.4))) ×
+    (opened b2 ≡ Some db.1) × (db.2 ≡ tx.2) × (db.3 ≡ false)
+  Committing tx b0 b2 faulty (db, Err Broken) = (tx.3 ≡ true) × (db.1 ≡ tx.1) × (db.2 ≡ mapof tx.1.3 tx.1.2) × (db.3 ≡ true)
+  Committing tx b0 b2 faulty (db, Err Full) = (tx.3 ≡ false) ×
+    ((most ≤ tx.1.1) ⊎ ((fitall (drop (length tx.1.3) tx.4) ≡ false) ⊎
+      (most < tx.1.4 + length (encpages (drop (length tx.1.3) tx.4))))) ×
+    (db.1 ≡ tx.1) × (db.2 ≡ mapof tx.1.3 tx.1.2) × (db.3 ≡ false)
+  Committing tx b0 b2 faulty (db, Err Io) = (tx.3 ≡ false) × (faulty ≡ true) × (db.1 ≡ tx.1) × (db.2 ≡ mapof tx.1.3 tx.1.2) ×
+    (db.3 ≡ true)
+  Committing tx b0 b2 faulty (db, Err Corrupted) = ⊥
+  Committing tx b0 b2 faulty (db, Err NoTable) = ⊥
+
+-- What a crash during `commit` leaves, for a transaction `tx` that is not broken, from the bytes `b0` and the history
+-- `l0` before it to the history `l1` after it: `l1` goes on from `l0`, and for every prefix of the events that the
+-- commit added and every way that they land, the bytes open to the map of the last commit or to the new one, if the
+-- slot not in use is left as `SlotLands` says. After `Ok`, every way that they land opens to the new state.
+mod _ {S : Type 0} where
+  abbrev pub Survives : (S × State × Map × Bool × Pages × ℕ) → Bytes → List Event → List (Option Bytes) → Type 0
+  Survives tx b p cs = fitsw (go b [] p).1 cs ≡ true →
+    SlotLands b (other tx.1.0) (encslot (suc tx.1.1) tx.5 (length tx.4)) (slot_at (image b p cs) (other tx.1.0)) →
+    (held (image b p cs) ≡ Some (mapof tx.1.3 tx.1.2)) ⊎ (held (image b p cs) ≡ Some tx.2)
+
+  abbrev pub CrashSafe : (S × State × Map × Bool × Pages × ℕ) → Bytes → List Event → List Event →
+    (S × State × Map × Bool) × Result ⊤ Error → Type 0
+  CrashSafe tx b l0 l1 (db, Ok _) = (take (length l0) l1 ≡ l0) ×
+    ((k : ℕ) (cs : List (Option Bytes)) → Survives tx b (take k (drop (length l0) l1)) cs) ×
+    ((cs : List (Option Bytes)) → opened (image b (drop (length l0) l1) cs) ≡ Some db.1)
+  CrashSafe tx b l0 l1 (db, Err e) = tx.3 ≡ false → (take (length l0) l1 ≡ l0) ×
+    ((k : ℕ) (cs : List (Option Bytes)) → Survives tx b (take k (drop (length l0) l1)) cs)

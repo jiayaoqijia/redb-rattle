@@ -1,0 +1,12 @@
+{
+  "name": "redb-rattle",
+  "version": "0.1.0",
+  "description": "Use redb-rattle, an embedded key-value store in one file for Rattle, after the Rust crate redb: tables of byte strings, write transactions, range reads, every function proved to do what its definition says, and commits proved to leave the old state or the new one after a crash at any point, under a stated model of the disk.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/redb-rattle",
+  "repository": "https://github.com/jiayaoqijia/redb-rattle"
+}
