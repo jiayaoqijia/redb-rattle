@@ -25,3 +25,22 @@ create: writes a new store over any bytes (starts_with(&bytes, &bytes))	Database
 twin: insert reads the old value after making the key	WriteTransaction::insert	impl-WriteTransaction-S-insert	accepted	harmless, as it should	
 twin: read open_table takes the name's length first	ReadTransaction::open_table	impl-ReadTransaction-a-S-open_table	accepted	harmless, as it should	
 twin: commit_events with the same four events, its contract restated as a list	WriteTransaction::commit	impl-WriteTransaction-S-commit	accepted	harmless, as it should	
+compact: no sync of the new storage	Database::compact	impl-Database-S-2-compact	refused, a step of the hand-written answer was gone	not counted	
+compact: the next transaction number in slot 0	Database::compact	impl-Database-S-2-compact	refused, contract goal	counts	
+compact: slot 1 names the copy too	Database::compact	impl-Database-S-2-compact	refused, contract goal (clause bytes)	counts	
+compact: the old root, not the copied one	Database::compact	impl-Database-S-2-compact	refused, contract goal	counts	
+compact: the end before the pages	Database::compact	impl-Database-S-2-compact	refused, a step of the hand-written answer was gone	not counted	
+compact: the store in slot 1	Database::compact	impl-Database-S-2-compact	refused, contract goal	counts	
+compact: a broken store	Database::compact	impl-Database-S-2-compact	refused, contract goal	counts	
+compact: Full when the pages fit	Database::compact	impl-Database-S-2-compact	refused, a step of the hand-written answer was gone	not counted	
+compact: Corrupted when a write fails	Database::compact	impl-Database-S-2-compact	refused, contract goal	counts	
+copy_tree: drops the last child	copy_tree	copy_tree	refused, contract goal	counts	
+copy_tree: a leaf copied empty	copy_tree	copy_tree	refused, a step of the hand-written answer was gone	not counted	
+copy_tree: the parent before its children	copy_tree	copy_tree	refused, a step of the hand-written answer was gone	not counted	
+copy_tree: one page less of depth (n / 2)	copy_tree	copy_tree	refused, contract goal	counts	
+compacted_size: without the header	Database::compacted_size	impl-Database-S-2-compacted_size	refused, contract goal	counts	
+size: one past the end	Database::size	impl-Database-S-2-size	refused, contract goal	counts	
+twin: compact takes the length of the pages first	Database::compact	impl-Database-S-2-compact	accepted	harmless, as it should	
+twin: size through a variable	Database::size	impl-Database-S-2-size	accepted	harmless, as it should	
+twin: copy_tree names the type of the place	copy_tree	copy_tree	accepted	harmless, as it should	
+twin: copy_tree copies the pairs before it takes the place	copy_tree	copy_tree	refused, a step of the hand-written answer was gone	not counted	

@@ -23,6 +23,11 @@ part of it whose keys start with the table's prefix. Each contract is an equatio
 - `Database::open` gives the state that the storage's bytes open to, or `Corrupted`, or `Io`. `create` does the same,
   and writes a new store when the bytes are a start of a new store's bytes, none included, which is what a crash in
   its own first write can leave if the write was cut short.
+- `compact(into)` gives `Ok` with `cstate` of the store's state, which holds the same map, and leaves in `into` the
+  header and the copy of the pages that the root reaches, written from its start; those bytes open to the new state.
+  It gives `Full` only if the copied pages can't be written, and `Io` only if `into` can fail. It writes nothing to
+  the store it copies. `size` gives where the bytes of the store end, and `compacted_size` the end that `compact`
+  would give.
 - `MemStorage` and `FileStorage` do what the `Storage` trait says of `read_all`, `write` and `sync`, over the bytes
   they hold and the history of their writes and syncs.
 
@@ -39,13 +44,16 @@ part of it whose keys start with the table's prefix. Each contract is an equatio
 - `dpages-enc` in [`Codec.antt`](redb/lemmas/Codec.antt), `dslot-enc` in [`Crash.antt`](redb/lemmas/Crash.antt): the
   decoders read back what the encoders write.
 - `commit-crash` and `commit-steps` in [`Crash.antt`](redb/lemmas/Crash.antt): the theorem of a crash. See below.
+- `content-copy` and `compact-opens` in [`Compact.antt`](redb/lemmas/Compact.antt): the copy of the tree, children
+  before parents, holds what the tree held, so `mapof` of the copy is `mapof` of the store; and the compacted bytes,
+  whatever follows them, open to the copy.
 
 **`open` on any bytes gives an error or a state.** `open_bytes` is `#[total]`, and its contract is the definition
 `opened`, which is a function of the bytes: it never panics and always ends, whatever the file holds.
 
-**The functions never panic, and always end.** Every public function is `#[total]`, but `FileStorage::open`, which is
-`#[partial]`. The methods of `FileStorage` and the three functions that they call are `#[unconfined]`: they call the
-operating system, which may fail or not return, and they are named below.
+**The functions never panic, and always end.** Every public function is `#[total]`, but `FileStorage::open` and
+`Database::compact_file`, which are `#[partial]`. These two, the methods of `FileStorage` and the six functions that
+they call are `#[unconfined]`: they call the operating system, which may fail or not return, and they are named below.
 
 **Every program that Bazel builds here has no undefined behaviour, whatever comes in.** Those are the ones in
 `example`, `tests/store_test` and `bench`. None reads or writes out of bounds, or uses freed or uninitialised memory.
@@ -95,6 +103,9 @@ The theorem takes this for granted about the disk:
   decode to a tree would open to a state that is neither. Nothing here makes that impossible, only unlikely.
 - **The file is where it was.** `FileStorage::open` syncs the folder of a file that it makes. That the operating
   system keeps the name after that, as `fsync` of a folder promises, is assumed.
+- **A rename is atomic, and the folder sync keeps it.** `compact_file` writes and syncs `path.redb-rattle-compact`,
+  renames it over `path`, the path that its `FileStorage` was opened with, and syncs the folder. The model has one file, so it does not cover the rename: that a crash leaves `path`
+  as the old file or the new one, whole, is the operating system's promise, and is tested, not proved.
 
 A failed write or sync makes the store broken, so it takes no more commits, and the program can open the storage
 again to see which of the two the file kept.
@@ -105,7 +116,8 @@ again to see which of the two the file kept.
   `Full`, and the theorems take the bounds that this gives.
 - **One writer.** A write transaction owns the store. Two programs that write one file at the same time are not
   modelled.
-- **What the operating system does.** `file_open`, `file_write` and `file_sync` are `#[unconfined]`: they call the
+- **What the operating system does.** `file_open`, `file_write`, `file_sync`, `file_rename` and `file_remove_new` are
+  `#[unconfined]`, and so is `compact_file`, which calls them: they call the
   operating system, and their contracts say what a file and `fsync` should do. That they do it is tested, not proved.
 
 ## What is not proved
@@ -115,6 +127,7 @@ again to see which of the two the file kept.
 | Do the definitions say what the crate does? | Random scripts of transactions give the same answers as redb 5.0.1; see the README |
 | Does `FileStorage` do what its contract says? | It keeps a copy in memory, and its methods are proved against that copy; the calls to the operating system are tested |
 | Does a crash of a real disk leave only what the model allows? | Crash images of ext4 and xfs on Linux, replayed from the kernel's record of a loop device's writes, open to the old or the new commit; see the README |
+| Does a crash during `compact_file` leave the old file or the new one? | The same crash images, of compactions on ext4 and xfs, hold the commit before the compaction; see the README |
 | Can a torn slot pass its checksum? | Nothing. See above |
 | Is it fast? | [Benchmarks](README.md#benchmarks), and nothing is proved |
 | Can a program run out of memory or stack? | Nothing. Either one ends the program, and the theorem allows that |

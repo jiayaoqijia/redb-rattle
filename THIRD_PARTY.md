@@ -10,7 +10,7 @@ the [MIT license](licenses/redb/LICENSE-MIT), at your choice.
 
 | Files | Follow |
 |:--|:--|
-| `redb/src/lib.rt` | The interface of version 5.0.1: `Database::create`, `open`, `begin_write`, `begin_read`, `WriteTransaction` with `open_table`, `insert`, `remove`, `get`, `range`, `commit` and `abort`, `ReadTransaction` with `open_table`, `get` and `range`, and `StorageBackend` as `Storage`. The idea of the crate's commit: a copy-on-write B-tree, and two commit slots in the header, each with a checksum |
+| `redb/src/lib.rt` | The interface of version 5.0.1: `Database::create`, `open`, `begin_write`, `begin_read`, `WriteTransaction` with `open_table`, `insert`, `remove`, `get`, `range`, `commit` and `abort`, `Database::compact`, `ReadTransaction` with `open_table`, `get` and `range`, and `StorageBackend` as `Storage`. The idea of the crate's commit: a copy-on-write B-tree, and two commit slots in the header, each with a checksum |
 | `redb/specs/Lib.antt` | The same, as definitions |
 
 The code is new in every file, and so is the file format, which is not the crate's. The parts listed as missing in

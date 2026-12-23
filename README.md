@@ -46,28 +46,32 @@
 > [!IMPORTANT]
 > **Proved:** every public function of the main use does to the store what its definition says, for every input:
 > `insert`, `remove`, `get` and `range` of a table, `open_table`, `begin_write`, `commit`, `abort`, `begin_read`,
-> `Database::create` and `open`. Over the definitions: a key reads back what was last written to it and no other key
-> changes; the keys stay in order; `range` gives exactly the pairs in the range, in order. `open` on any bytes gives an
-> error or a state, and never panics or loops. **A crash in a commit**, at any point of its writes and syncs, leaves a
-> file that opens to the old state or the new one, never a mix. This is a clause of `commit`'s own contract, over the
-> history of writes and syncs that the code makes, under a model that is [stated exactly](#crashes): a sync makes
-> earlier writes durable; each write since the last sync may be absent, whole or torn within its own range; and a torn
-> slot is found by its 64-bit FNV-1a checksum, which is assumed not to collide.
-> **Tested, not proved:** that the store answers as the crate does: 2,000 random scripts of transactions, with
-> 315,423 steps, give the same answers as `redb` 5.0.1. That a crash leaves the old or the new state: 1,613,713 crash
-> images of 7,329 commits, from cuts of each write and from the storage's history, open as the theorem says. On a
-> real file system, ext4 and xfs on Linux, 2,123 crash images replayed from the kernel's record of the disk's writes
-> open to the old or the new commit; see [Crashes of a real file system](#crashes-of-a-real-file-system).
-> `FileStorage`'s calls to the operating system.
+> `Database::create` and `open`, and `compact`. Over the definitions: a key reads back what was last written to it and
+> no other key changes; the keys stay in order; `range` gives exactly the pairs in the range, in order. `open` on any
+> bytes gives an error or a state, and never panics or loops. **A crash in a commit**, at any point of its writes and
+> syncs, leaves a file that opens to the old state or the new one, never a mix. This is a clause of `commit`'s own
+> contract, over the history of writes and syncs that the code makes, under a model that is [stated exactly](#crashes):
+> a sync makes earlier writes durable; each write since the last sync may be absent, whole or torn within its own range;
+> and a torn slot is found by its 64-bit FNV-1a checksum, which is assumed not to collide. **`compact`** writes into a
+> second storage only the pages that the root reaches, and the store there holds the same map: `mapof` of the copy is
+> `mapof` of the store, and its bytes open to it. It writes nothing to the store it copies, so a crash leaves that one
+> whole.
+> **Tested, not proved:** that the store answers as the crate does: 2,000 random scripts of transactions, with 315,423
+> steps, give the same answers as `redb` 5.0.1. That a crash leaves the old or the new state: 1,613,713 crash images of
+> 7,329 commits, from cuts of each write and from the storage's history, open as the theorem says. On a real file
+> system, ext4 and xfs on Linux, 4,585 crash images replayed from the kernel's record of the disk's writes open to the
+> old or the new commit, and the 300 of them during a `compact_file` to the commit before it; see [Crashes of a real
+> file system](#crashes-of-a-real-file-system). `FileStorage`'s calls to the operating system, and the rename of
+> `compact_file`, which the same test crashes.
 > **Own file format:** the crate's format, with its region allocator and its table tree, was too much, so the file
 > format is this library's own. Files of the crate do not open here, and the comparison is of behaviour, not bytes.
-> **Missing:** savepoints, multimap tables, compaction and the freeing of pages, typed keys and values (`&[u8]` only),
+> **Missing:** savepoints, multimap tables, the reuse of freed pages in place, typed keys and values (`&[u8]` only),
 > durability levels, concurrent readers during a write, and more than one writer. See
 > [What is missing](#what-is-missing).
-> **Limits:** `open` reads the whole file, and pages are never reused, so the file grows with each commit. The storage
-> keeps the history of its writes in memory, which the crash clause speaks of, so it holds about twice the file. Slower
-> than the crate at an insert and a get; a commit of 10 keys takes less time here, but does less work, see
-> [Benchmarks](#benchmarks).
+> **Limits:** `open` reads the whole file, and pages are never reused, so the file grows with each commit until
+> `compact`, which needs room for a second copy while it runs. The storage keeps the history of its writes in memory,
+> which the crash clause speaks of, so it holds about twice the file. Slower than the crate at an insert and a get; a
+> commit of 10 keys takes less time here, but does less work, see [Benchmarks](#benchmarks).
 
 `redb` is an embedded key-value store in pure Rust. Its idea is a copy-on-write B-tree: a commit writes new pages and
 then switches a commit slot in the header to the new root, so that the file always holds a whole commit. This port has
@@ -132,6 +136,9 @@ the store is 479 bytes
 - **Commit** in the crate's way: the new pages after the old ones, a sync, the new slot over the slot not in use, and
   a sync. Each slot has a transaction number, a root, a count of pages and a checksum.
 - **Read transactions**: `open_table`, `get` and `range`, over the last commit.
+- **Compaction**: `compact` copies the pages that the root reaches into a second storage, renumbered with children
+  before their parents, and gives the store there. `compact_file` does it for a store in a file: a new file beside it,
+  synced, renamed over the old one, and the folder synced. `size` and `compacted_size` say how much it would give back.
 - **Storage** behind a trait with `read_all`, `write` and `sync`, as the crate's `StorageBackend`: `MemStorage` in
   memory and `FileStorage` in a file.
 - No `unsafe`, no axioms, no dependencies but Rattle's standard library.
@@ -216,6 +223,8 @@ the old map, while the old root still holds the old one. The theorems in [`redb/
 - `tview-get`: a lookup in a table is the lookup of its prefixed key in the store.
 - `content-write`, `content-old`: a write adds pages, the new root holds the new map, and the old root the old one.
 - `dpages-enc`, `dslot-enc`: the decoders read back what the encoders write.
+- `content-copy`, `compact-opens`: the copy of the pages that the root reaches holds the same map, and the compacted
+  bytes open to it.
 - `commit-crash`, `commit-steps`, `commit-ok`: [below](#crashes).
 - `open_bytes` is `#[total]` and gives `opened f`, a function of the bytes: an error or a state for any file.
 
@@ -257,6 +266,29 @@ The model takes for granted:
 - **The file is there:** `FileStorage::open` syncs the folder of a file that it makes, so that the name stays after a
   crash. That Linux keeps what `fsync` of a file and of its folder promise is tested below, not proved.
 
+**Compaction.** `compact(into)` reads only the store in memory and writes only to `into`: from its start, a header
+with slot 0 naming the copied root and slot 1 empty, then the copied pages, and a sync. Its contract, `Compacted`,
+says that the new store's state is `cstate` of the old one, with the same map, and that the storage's bytes are those
+bytes; the invariant of the new store says that they open to it. So the map before and after is one equation,
+`mapof np r ≡ mapof pages root`, proved as `compact-opens` in [`redb/lemmas/Compact.antt`](redb/lemmas/Compact.antt)
+from `content-copy`. Nothing of the old storage changes, so a crash during `compact` leaves the old store whole.
+Space comes back only this way, and memory too: the new storage's history is one write and one sync, so once the old
+store is dropped, the history of its commits goes with it.
+
+For a file, `db.compact_file()` takes the store by value, and works on the path that its `FileStorage` was opened with,
+so it can't rename the copy over another file. It writes `path.redb-rattle-compact`, a name that only this library uses,
+which `FileStorage::open` makes and whose folder it syncs; lets `compact` write and sync it; closes the old file,
+renames the new one over `path`, and syncs the folder. A crash before the rename leaves the old file; after it, the new
+one, whole, since it was synced before. That the rename is atomic and that the folder sync keeps it is the operating
+system's promise. It is not in the crash model, which has one file, so it is tested, not proved: see [Crashes of a real
+file system](#crashes-of-a-real-file-system). `FileStorage::open` removes a `path.redb-rattle-compact` that a crash
+left, and no other file. Since the old `Database` is gone after the call, nothing can commit into the old file once it
+has lost its name: there is no write transaction during it, either. On an error, open `path` again: it holds the old
+store, or, if the error came from the folder sync after the rename, the compacted one. Leave room for the copy beside
+the file. Two things to mind: a relative path is looked up again, so don't change the program's folder between `open` and
+`compact_file`; and if the path is a symbolic link, the compacted file takes the link's place, and the file that it
+pointed to stays as it was.
+
 A failed write or sync makes the store broken: it then refuses commits, and opening the storage again shows which of
 the two the file kept. `create` writes a new store into empty storage, or over a start of a new store's bytes, which
 is what a crash during its own first write can leave if the write was cut short; other bytes that do not open give
@@ -269,6 +301,7 @@ is what a crash during its own first write can leave if the write was cut short;
 | `Database::create(storage) -> Result<Database<S>, Error>` | `Database::create(path)`, `Builder::create_with_backend` |
 | `Database::open(storage) -> Result<Database<S>, Error>` | `Database::open(path)` |
 | `db.begin_write() -> WriteTransaction<S>` | `db.begin_write()?` |
+| `db.compact(into) -> Result<Database<T>, Error>`, `db.compact_file()`, `db.size()`, `db.compacted_size()` | `db.compact(CompactionMode)?` |
 | `tx.open_table(name) -> Table` | `tx.open_table(TableDefinition<&[u8], &[u8]>)?` |
 | `tx.insert(&t, k, v) -> Option<Vec<u8>>`, `tx.remove(&t, k)` | `table.insert(k, v)?`, `table.remove(k)?` |
 | `tx.get(&t, k)`, `tx.range(&t, lo, &hi)` | `table.get(k)?`, `table.range(lo..hi)?` |
@@ -281,7 +314,7 @@ is what a crash during its own first write can leave if the write was cut short;
 
 ### What is missing
 
-- Savepoints, multimap tables, compaction, and the reuse of freed pages: the file only grows.
+- Savepoints, multimap tables, and the reuse of freed pages in place: the file grows until `compact`.
 - Typed keys and values: both are byte strings, ordered byte by byte, as `&[u8]` in the crate.
 - Durability levels: every commit syncs twice.
 - Concurrent readers during a write, and more than one writer: `begin_write` takes the store by value.
@@ -351,13 +384,13 @@ tests/oracle/       runs random scripts of transactions through redb 5.0.1, and 
 tests/store_test/   replays each script here, cuts each commit's writes, and compares
 tests/fs_crash/     crashes ext4 or xfs under the store, from the kernel's record of a loop device's writes
 bench/              the benchmark, and bench/rust for the crate
-evidence/           the planted bugs
+evidence/           the planted bugs, and the runs of tests/fs_crash
 ```
 
 ## What it took
 
-Lines, without comments and blank ones: 1,420 of code with its contracts in `redb/src/lib.rt`, 306 of definitions in
-`redb/specs`, 1,671 of proofs in `redb/proofs`, and 1,469 of theorems in `redb/lemmas`.
+Lines, without comments and blank ones: 1,610 of code with its contracts in `redb/src/lib.rt`, 390 of definitions in
+`redb/specs`, 2,059 of proofs in `redb/proofs`, and 1,758 of theorems in `redb/lemmas`.
 
 ## Tests
 
@@ -375,20 +408,28 @@ writes: for each prefix of the events that the commit added, the writes up to it
 it absent, whole, cut at about ten lengths, or torn to random bytes. Each image has to open to the map before or after
 the commit, and after all its events to the one after it. Built without its proofs, with each of the four bugs of the
 commit's events in [Planted bugs](#planted-bugs), this test fails too. Last, it cuts the first write of `create` at each
-length, which has to give a new store again.
+length, which has to give a new store again. After every seventh commit it compacts the store, into a new
+`MemStorage` or with `compact_file`, checks that the compacted store holds the same map, is no larger and has the size
+that `compacted_size` said, opens it again from its bytes, and goes on with the script from there, so that the
+oracle's answers check the compacted store too.
 
 On Linux, from a fresh clone:
 
 ```
 2000 cases, 315423 steps compared, 7329 commits, 1613713 crash images
+1047 compactions, 32913243 bytes given back
 0 failed
 all steps and crash images pass
 ```
 
-With `--file build/files`, the same scripts run on `FileStorage`, and each reopening opens the file again:
+With `--file build/files`, the same scripts run on `FileStorage`, and each reopening opens the file again. A file
+`store.rdb.new` of someone else's lies beside the store all along, and has to be as it was after every open and
+`compact_file`:
 
 ```
 2000 cases, 315423 steps compared, 7329 commits, 0 crash images
+1047 compactions, 32913243 bytes given back
+the file store.rdb.new beside the store is as it was
 0 failed
 all steps and crash images pass
 ```
@@ -412,19 +453,41 @@ xfs: 379 log entries, 31 states, replay of the whole log equals the device: True
 xfs: 470 crash images (270 with some pending writes dropped): 382 hold the commit that had returned, 88 the next one, 0 failed
 ```
 
+With a sixth argument, the program also compacts the file with `compact_file` after every that many commits, and
+the script marks the record before and after each compaction. A compaction keeps the map, so an image of a point
+during one has to hold the commit before it:
+
+```
+ext4: 874 log entries, 61 states, replay of the whole log equals the device: True
+ext4: 1962 crash images (1212 with some pending writes dropped): 1783 hold the commit that had returned, 179 the next one, 0 failed
+ext4: 5 compactions, file bytes before and after: 904273 -> 48294, 1034952 -> 89526, 1251384 -> 126519, 987768 -> 142788, 1256877 -> 161110; 270 of the images are of points during a compaction
+xfs: 397 log entries, 31 states, replay of the whole log equals the device: True
+xfs: 500 crash images (286 with some pending writes dropped): 414 hold the commit that had returned, 86 the next one, 0 failed
+xfs: 2 compactions, file bytes before and after: 867993 -> 45026, 982831 -> 76947; 30 of the images are of points during a compaction
+```
+
+After `compact_file` came to take the store by value and to write `path.redb-rattle-compact`, a shorter run of ext4,
+30 commits with seed 5 and a compaction every 10, gave 984 images, 126 of them during a compaction, and 0 failed; all
+the runs are in [`evidence/fs_crash.txt`](evidence/fs_crash.txt).
+
 The test can fail. With the commit's first sync left out, built without its proofs in a copy of the repository, 889 of
-1,549 crash images of ext4 open to neither state.
+1,549 crash images of ext4 open to neither state. With a `compact_file` that compacts in place, into the file itself
+with no new file and no rename, 11 of 859 images of ext4 with compactions fail to open.
 
 ```bash
 sudo python3 tests/fs_crash/run.py bazel-bin/tests/fs_crash/fs_crash /tmp/redb-fs-crash ext4 60 1
 sudo python3 tests/fs_crash/run.py bazel-bin/tests/fs_crash/fs_crash /tmp/redb-fs-crash xfs 30 2
+sudo python3 tests/fs_crash/run.py bazel-bin/tests/fs_crash/fs_crash /tmp/redb-fs-crash ext4 60 3 10
+sudo python3 tests/fs_crash/run.py bazel-bin/tests/fs_crash/fs_crash /tmp/redb-fs-crash xfs 30 4 10
 ```
 
-What it can't show: it ran on one Linux kernel, 7.0, over loop devices, so a real disk that tears a sector, or that
-says a flush is done before it is, is not covered. Between two flushes it tries the whole prefix and two random subsets
-of the writes, not every subset, and it never tears a single write. A write that ext4 or xfs makes durable on its own,
-such as the name of a new file after `fsync` of the file, would hide a missing sync of the folder, so it does not show
-that the folder sync is needed, only that nothing is lost with it.
+What it can't show: it ran on one Linux kernel, 7.0, over loop devices, so a real disk that tears a sector, or that says
+a flush is done before it is, is not covered. Between two flushes it tries the whole prefix and two random subsets of
+the writes, not every subset, and it never tears a single write. A write that ext4 or xfs makes durable on its own, such
+as the name of a new file after `fsync` of the file, would hide a missing sync of the folder, so it does not show that
+the folder sync is needed, only that nothing is lost with it. For compaction, it shows that the file after a crash holds
+the commit before the compaction, and not that each sync of `compact_file` is needed: ext4 and xfs may make a renamed
+file durable on their own.
 
 ### Planted bugs
 
@@ -442,6 +505,15 @@ bug to plant: its body only builds the transaction. Three harmless changes besid
 `commit_events` with its four events and its contract restated as a list. Each was checked with
 `bazel run //redb:redb.dev -- --only` and the name of its function.
 
+Fifteen more were planted in compaction. Ten were refused with a goal of a contract left open: in `compact`, the next
+transaction number in slot 0, slot 1 naming the copy too (refused by the clause `bytes`), the old root instead of the
+copied one, the store in slot 1, a broken store, and `Corrupted` for a failed write; in `copy_tree`, a branch that drops
+its last child, and children copied with half the depth; and `compacted_size` without the header, and `size` one past
+the end. The other five, among them `compact` with no sync of the new storage, were refused too, but because a step of
+the hand-written proof was gone, so they are not counted. Of four harmless changes, three were accepted; the fourth, in
+`copy_tree`, was refused for that same reason. A `compact_file` that compacts in place, into the file itself with no
+rename, is crashed in [Crashes of a real file system](#crashes-of-a-real-file-system).
+
 The four bugs of the commit's events were also built into the store test without its proofs, with `proved = False` in a
 copy of the repository, and run on the first 300 scripts. The check from the history failed for each, with 13,354,
 12,311, 15,414 and 960 images that open to another state. The cuts of each write, which follow the order that the commit
@@ -458,10 +530,13 @@ Time per operation, and the lower the better, with storage in memory. `Rust` is 
 | Insert a key of 8 bytes and a value of 16, 2,000 in one transaction, with the commit | 6.38 µs | 1.61 µs |
 | Get a key in a read transaction | 0.64 µs | 0.32 µs |
 | A transaction of 10 inserts and its commit, into a store of 2,000 keys and more | 74.7 µs | 96.5 µs |
+| `compact` of the store after that, of 3,000 keys, into a new storage in memory (the crate: in place) | 0.79 ms | 0.69 ms |
 
-After the benchmark, this store's buffer holds 4,536,529 bytes for 3,000 keys: every write appends a new path from
-the root to a leaf, and no page is ever freed. A commit writes its pages and its slot in place, and a sync only notes
-itself in the history, so a commit costs about what it writes, and the history keeps a copy of each write.
+After the benchmark, this store's buffer holds 4,536,529 bytes for 3,000 keys: every write appends a new path from the
+root to a leaf, and no page is freed until a compaction, which leaves 175,957 bytes: the header and the 3,000 keys'
+pages. The crate's `compact`, with `CompactionMode::Balanced`, moves pages to the start of its file and frees the rest,
+which is other work than a copy into a second storage. A commit writes its pages and its slot in place, and a sync only
+notes itself in the history, so a commit costs about what it writes, and the history keeps a copy of each write.
 
 Each program keeps the median of ten rounds, and each number is the best of three such runs, one of each program
 after the other, on an x86-64 Linux machine shared with other work. The crate does more
@@ -472,8 +547,8 @@ So the numbers compare the two as a program uses them, not the same work.
 
 ### Can I keep data in this?
 
-You can, in a file, under the warning at the top. Mind what is missing: the file only grows, and `open` reads all of
-it.
+You can, in a file, under the warning at the top. Mind what is missing: the file grows until you compact it, and
+`open` reads all of it.
 
 ### Why not the crate's file format?
 

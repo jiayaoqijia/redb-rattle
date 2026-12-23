@@ -1,0 +1,158 @@
+-- Copyright 2026 The redb-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A compaction: `copy` writes the pages that the tree from a root reaches into a new list, renumbered, children before
+-- parents, and the copy of the root holds what the root held.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌-◌,
+    ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, take, drop, refl
+from native.List use get_elem?, length-append
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌, subst
+from Rattle.redb.types use Page, Leaf, Branch
+from Rattle.redb.specs use Bytes, Map, Entries, Pages, pcase, both, kids, tree, content, copy, copyk, before, under,
+    sorted, bounded
+from Rattle.redb.specs.Lemmas.Tree use both-some, cond-some, covers, kids-mono, page-cases, under-i, tree-leaf,
+    tree-branch, tree-none, ext, ext-app, ext-trans
+from Rattle.redb.specs.Lemmas.Write use gk, covers-gk, covers-under, get-last
+from Rattle.redb.specs use opened, pick, dslot, slot_at, slot_off, magic, encslot, encpages, cfile, most, fitall, same,
+    dpages
+from Rattle.redb.specs.Lemmas.Crash use opened-hb, dslot-enc
+from Rattle.redb.specs.Lemmas.Codec use dpages-enc, take-app-exact, drop-app-exact
+from Rattle.redb.specs use mapof, put_at
+from Rattle.redb.specs.Lemmas.Store use content-some, mapof-some
+
+-- What a copy of a tree that holds `m` gives: the pages before it kept, and the copy of its root holding `m`.
+abbrev pub Copied : Pages → Pages × ℕ → Bytes → Option Bytes → Map → Type 0
+Copied out r lo hi m = (ext out r.0) × (gk r.0 r.1 lo hi ≡ Some m)
+
+-- The copy of the children of a branch, given a copy of each child.
+pub copyk-ok : (f : ℕ → Pages → Pages × ℕ) (g : ℕ → Bytes → Option Bytes → Option Map) →
+  ((c : ℕ) (l : Bytes) (h : Option Bytes) (mc : Map) (o : Pages) → g c l h ≡ Some mc → Copied o (f c o) l h mc) →
+  (lo : Bytes) (hi : Option Bytes) (es : Entries) (m : Map) (out : Pages) → kids g lo hi es ≡ Some m →
+  (ext out (copyk f es out).0) × (kids (gk (copyk f es out).0) lo hi (copyk f es out).1 ≡ Some m)
+copyk-ok f g fg lo hi [] m out h = absurd (grind (h))
+copyk-ok f g fg lo hi (e ∷ []) m out h =
+  let a = f e.1 out in
+  let c : Copied out a lo hi m = fg e.1 lo hi m out h in
+  (c.0, c.1)
+copyk-ok f g fg lo hi (e ∷ d ∷ es) m out h =
+  cond-some (before lo d.0 && under hi d.0) (both (g e.1 lo (Some d.0)) (kids g d.0 hi (d ∷ es))) m h (λ cc hb.
+  both-some (g e.1 lo (Some d.0)) (kids g d.0 hi (d ∷ es)) m hb (λ a1 b1 ga kb em.
+    let a = f e.1 out in
+    let ca : Copied out a lo (Some d.0) a1 = fg e.1 lo (Some d.0) a1 out ga in
+    let R = copyk f (d ∷ es) a.0 in
+    let ih = copyk-ok f g fg d.0 hi (d ∷ es) b1 a.0 kb in
+    let g1 : gk R.0 a.1 lo (Some d.0) ≡ Some a1 = covers-gk a.0 R.0 ih.0 a.1 lo (Some d.0) a1 ca.1 in
+    let hd : R.1 ≡ (d.0, (f d.1 a.0).1) ∷ (copyk f es (f d.1 a.0).0).1 = refl in
+    let k2 : kids (gk R.0) d.0 hi ((d.0, (f d.1 a.0).1) ∷ (copyk f es (f d.1 a.0).0).1) ≡ Some b1 =
+      subst (λ q. kids (gk R.0) d.0 hi q ≡ Some b1) hd ih.1 in
+    let k3 : kids (gk R.0) lo hi ((e.0, a.1) ∷ (d.0, (f d.1 a.0).1) ∷ (copyk f es (f d.1 a.0).0).1) ≡ Some m =
+      grind (cc, g1, k2, em) in
+    (ext-trans out a.0 R.0 ca.0 ih.0, k3)))
+
+-- The copy of one more child.
+pub copyk-snoc : (f : ℕ → Pages → Pages × ℕ) (xs : Entries) (e : Bytes × ℕ) (o : Pages) →
+  copyk f (xs ++ [ e ]) o ≡
+    ((f e.1 (copyk f xs o).0).0, (copyk f xs o).1 ++ [ (e.0, (f e.1 (copyk f xs o).0).1) ])
+copyk-snoc f [] e o = refl
+copyk-snoc f (x ∷ xs) e o =
+  let ih = copyk-snoc f xs e (f x.1 o).0 in
+  grind (ih)
+
+-- The copy of a leaf, and of a branch.
+pub copy-leaf : (pg : Pages) (n i : ℕ) (out : Pages) (mm : Map) → get_elem? pg i ≡ Some (Leaf mm) →
+  copy pg (suc n) i out ≡ (out ++ [ Leaf mm ], length out)
+copy-leaf pg n i out mm e = grind (e)
+
+pub copy-branch : (pg : Pages) (n i : ℕ) (out : Pages) (es : Entries) → get_elem? pg i ≡ Some (Branch es) →
+  copy pg (suc n) i out ≡ ((copyk (λ c o. copy pg n c o) es out).0 ++ [ Branch (copyk (λ c o. copy pg n c o) es out).1 ],
+    length (copyk (λ c o. copy pg n c o) es out).0)
+copy-branch pg n i out es e = grind (e)
+
+-- The theorem of a copy: the copy of a tree that holds `m` holds `m`.
+pub copy-ok : (n : ℕ) (pg : Pages) (i : ℕ) (lo : Bytes) (hi : Option Bytes) (m : Map) (out : Pages) →
+  tree pg n i lo hi ≡ Some m → Copied out (copy pg n i out) lo hi m
+copy-ok zero pg i lo hi m out h = absurd (grind (h))
+copy-ok (suc n) pg i lo hi m out h = page-cases (get_elem? pg i)
+  (λ e. absurd (grind (h, tree-none pg (suc n) i lo hi e)))
+  (λ mm e.
+    let P = out ++ [ Leaf mm ] in
+    let L = length out in
+    let t0 : tree pg (suc n) i lo hi ≡ cond (sorted mm && bounded lo hi mm) (Some mm) None = tree-leaf pg n i lo hi mm e in
+    let t1 : tree P (suc L) L lo hi ≡ cond (sorted mm && bounded lo hi mm) (Some mm) None =
+      tree-leaf P L L lo hi mm (get-last out (Leaf mm)) in
+    let g : gk P L lo hi ≡ Some m = grind (t1, t0, h, length-append out [ Leaf mm ]) in
+    subst (λ r. Copied out r lo hi m) (sym (copy-leaf pg n i out mm e)) (ext-app out [ Leaf mm ], g))
+  (λ es e.
+    let f = λ (c : ℕ) (o : Pages). copy pg n c o in
+    let kb : kids (under-i pg n i) lo hi es ≡ Some m = sym (tree-branch pg n i lo hi es e) ∙ h in
+    let hyp = λ (c : ℕ) (l : Bytes) (hh : Option Bytes) (mc : Map) (o : Pages) (gc : under-i pg n i c l hh ≡ Some mc).
+      cond-some (ltb c i) (tree pg n c l hh) mc gc (λ _ t. copy-ok n pg c l hh mc o t) in
+    let ck = copyk-ok f (under-i pg n i) hyp lo hi es m out kb in
+    let R = copyk f es out in
+    let P = R.0 ++ [ Branch R.1 ] in
+    let L = length R.0 in
+    let xe : ext R.0 P = ext-app R.0 [ Branch R.1 ] in
+    let t : tree P (suc L) L lo hi ≡ Some m =
+      tree-branch P L L lo hi R.1 (get-last R.0 (Branch R.1)) ∙
+      kids-mono (gk R.0) (under-i P L L) (covers-under R.0 P xe L L (grind) (grind)) lo hi R.1 m ck.1 in
+    let g : gk P L lo hi ≡ Some m = grind (t, length-append R.0 [ Branch R.1 ]) in
+    subst (λ r. Copied out r lo hi m) (sym (copy-branch pg n i out es e)) (ext-trans out R.0 P ck.0 xe, g))
+
+-- A compaction holds what the store held, and its root is one of its pages.
+pub content-copy : (pg : Pages) (r : ℕ) (m : Map) → content pg r ≡ Some m →
+  (content (copy pg (suc r) r []).0 (copy pg (suc r) r []).1 ≡ Some m) ×
+  ((copy pg (suc r) r []).1 < length (copy pg (suc r) r []).0)
+content-copy pg r m h =
+  let C = copy pg (suc r) r [] in
+  let c : Copied [] C [] None m = copy-ok (suc r) pg r [] None m [] h in
+  cond-some (ltb C.1 (length C.0)) (tree C.0 (suc C.1) C.1 [] None) m c.1 (λ lt t. (t, grind (lt)))
+
+-- A compacted file opens to its state, whatever bytes follow it.
+pub opened-cfile : (t r : ℕ) (pg : Pages) (m : Map) (tail : Bytes) → t ≤ most → r ≤ most → length pg ≤ most →
+  fitall pg ≡ true → content pg r ≡ Some m → r < length pg →
+  opened (cfile t r pg ++ tail) ≡ Some (0, t, r, pg, length (cfile t r pg))
+opened-cfile t r pg m tail a b c fa ct lt =
+  let S0 = encslot t r (length pg) in
+  let S1 = encslot 0 0 0 in
+  let H = magic ++ (S0 ++ S1) in
+  let B = encpages pg ++ tail in
+  let l0 : length S0 ≡ 32 = grind in
+  let l1 : length S1 ≡ 32 = grind in
+  let lh : length H ≡ 72 = grind (length-append magic (S0 ++ S1), length-append S0 S1, l0, l1) in
+  let eq : cfile t r pg ++ tail ≡ H ++ B = grind (append_assoc) in
+  let d8 : drop 8 H ≡ S0 ++ S1 = drop-app-exact magic (S0 ++ S1) in
+  let sa0 : slot_at H 0 ≡ S0 = grind (d8, take-app-exact S0 S1, l0) in
+  let d40 : drop 40 H ≡ S1 = grind (d8, drop-app-exact S0 S1, l0) in
+  let sa1 : slot_at H 1 ≡ S1 = grind (d40, take-app-exact S1 [], append-nil S1, l1) in
+  let e0 : dslot S0 ≡ Some (t, r, length pg) = dslot-enc t r (length pg) a b c in
+  let e1 : dslot S1 ≡ Some (0, 0, 0) = dslot-enc 0 0 0 (grind) (grind) (grind) in
+  let pk : pick (dslot (slot_at H 0)) (dslot (slot_at H 1)) ≡ Some (0, t, r, length pg) = grind (sa0, sa1, e0, e1) in
+  let mg : same (take 8 H) magic ≡ true = grind (take-app-exact magic (S0 ++ S1)) in
+  let dp : dpages (length pg) B ≡ Some (pg, tail) = dpages-enc pg tail fa in
+  let o = opened-hb H B (0, t, r, length pg) (pg, tail) m lh mg pk dp (grind (lt)) ct in
+  let len : length (H ++ B) - length tail ≡ length (cfile t r pg) =
+    grind (eq, length-append H B, length-append (encpages pg) tail, length-append H (encpages pg), append_assoc) in
+  ap opened eq ∙ o ∙ ap (λ n. Some (0, t, r, pg, n)) len
+
+-- The theorem of a compaction: the copy of a store's tree, written as a file, opens to the copy, which holds what the
+-- store held.
+pub compact-opens : (tx rt : ℕ) (pg np : Pages) (r : ℕ) (tail : Bytes) → (np, r) ≡ copy pg (suc rt) rt [] →
+  content pg rt ≢ None → tx ≤ most → length np ≤ most → fitall np ≡ true →
+  (opened (cfile tx r np ++ tail) ≡ Some (0, tx, r, np, length (cfile tx r np))) × (content np r ≢ None) ×
+  (mapof np r ≡ mapof pg rt)
+compact-opens tx rt pg np r tail cp ne a b fa =
+  let m = mapof pg rt in
+  let ct : content pg rt ≡ Some m = content-some pg rt ne in
+  let cc = content-copy pg rt m ct in
+  let c0 : content np r ≡ Some m = subst (λ q. content q.0 q.1 ≡ Some m) (sym cp) cc.0 in
+  let lt : r < length np = subst (λ q. q.1 < length q.0) (sym cp) cc.1 in
+  let o = opened-cfile tx r np m tail a (grind (lt, b)) b fa c0 lt in
+  (o, λ z. grind (c0, z), mapof-some np r m c0)
+
+-- A write at the start.
+pub put-start : (b x : Bytes) → put_at b 0 x ≡ x ++ drop (length x) b
+put-start b x = grind

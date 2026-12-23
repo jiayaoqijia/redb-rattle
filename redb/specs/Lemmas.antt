@@ -16,3 +16,5 @@ pub mod Crash
 pub mod Store
 -- Histories of a storage: what reads see after events, and that a history that ends with a sync is settled.
 pub mod Events
+-- A compaction: a copy of the pages that the tree reaches holds what the tree held.
+pub mod Compact
