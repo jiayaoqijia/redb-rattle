@@ -7,6 +7,11 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 pub mod Steps
 
 from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.redb.crate.needs use copy_tree-loop-j-preserved-goal, copy_tree-returns-goal
+from Rattle.redb.specs use copy, copyk
+from Rattle.redb.specs.Lemmas.Compact use copyk-snoc, copy-leaf, copy-branch, compact-opens, put-start
+from Rattle.redb.specs use cfile, cstate, fitall
+from Rattle.redb.crate.needs use impl-Database-S-2-compact-invariant_of-result-goal, impl-Database-S-2-compact-returns-goal
 from native.List use elements, lengths, length-drop, drop_of_length-le
 from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
 from Prim.Native.Nat use suc, zero
@@ -1705,3 +1710,94 @@ write_in-returns known =
     ] in
   let pd = put-done D b o i (grind (iv.1, iv.3)) (grind (iv.0, iv.5)) c in
   grind (known.append.ensures.elements, known.copy_range-tail.ensures.value, known.len-2.ensures.value, iv.4, iv.5, pd, iv.2)
+
+-- A compaction's copy of a tree: each child copied after the ones before it, then the page that holds them.
+
+pub copy_tree-loop-j-preserved {𝓁} : copy_tree-loop-j-preserved-goal {𝓁}
+copy_tree-loop-j-preserved known =
+  let inv = known.loop-j.invariant in
+  let es = known.in-Branch.field-0 in
+  let e = known.element-value.value in
+  let f = λ (c : ℕ) (o : List Page). copy known.args.pages.now (known.args.n - 1) c o in
+  let ge : get_elem? es known.loop-j.j ≡ Some e = grind (known.element-value.is, known.deref-in-Branch.ensures.value) in
+  let ge2 : get_elem? es known.loop-j.j ≡ Some known.element-value-2.value =
+    grind (known.element-value-2.is, known.deref-in-Branch-2.ensures.value) in
+  let same2 : known.element-value-2.value ≡ e = grind (ge, ge2) in
+  let tn = take_next es known.loop-j.j {x = e} ge in
+  let cs = copyk-snoc f (take known.loop-j.j es) e known.args.out.old in
+  (grind (inv.0, tn, cs, known.copy_tree-c.ensures.value, known.push-in-Branch.ensures.value,
+      known.copy_bytes.ensures.value, known.deref-in-Branch-3.ensures.value, same2, known.j.is),
+   grind (known.j.is, known.loop-j-test.is, known.len-in-Branch.ensures.value))
+
+pub copy_tree-returns {𝓁} : copy_tree-returns-goal {𝓁}
+copy_tree-returns known =
+  let pg = known.args.pages.now in
+  let o = known.args.out.old in
+  let ns : known.args.n ≡ suc (known.args.n - 1) = grind (known.if-n-eq0.is) in
+  let cn : copy pg known.args.n known.args.i o ≡ copy pg (suc (known.args.n - 1)) known.args.i o =
+    ap (λ q. copy pg q known.args.i o) ns in
+  elim known.match-pages.branch [
+    inl w ↦
+      let m = w.in-Leaf.field-0 in
+      let cl = copy-leaf pg (known.args.n - 1) known.args.i o m (grind (known.element-pages.is, w.in-Leaf.is)) in
+      grind (cn, cl, w.push.ensures.value, w.copy_pairs.ensures.value, w.deref.ensures.value, w.value-is, w.at.is,
+        w.len-in-Leaf.ensures.value)
+  | inr w ↦
+      let inv = w.loop-j.invariant in
+      let es = w.in-Branch.field-0 in
+      let cb = copy-branch pg (known.args.n - 1) known.args.i o es (grind (known.element-pages.is, w.in-Branch.is)) in
+      let tk = take_of_length-le es {i = w.loop-j.j} (grind (w.loop-j-test.is, w.len-in-Branch.ensures.value)) in
+      grind (cn, cb, inv.0, tk, w.push-in-Branch-2.ensures.value, w.value-is, w.at.is, w.len-in-Branch-2.ensures.value)
+  ]
+
+-- What a compaction writes: the header and the copy of the tree, which open to the copy, with the map of the store.
+abbrev pub compact-facts : (tx rt : ℕ) (pg np : Pages) (r : ℕ) (out : Bytes) → Type 0
+compact-facts tx rt pg np r out = ((np, r) ≡ copy pg (suc rt) rt []) × (out ≡ cfile tx r np) × (fitall np ≡ true)
+
+pub impl-Database-S-2-compact-invariant_of-result {𝓁} : impl-Database-S-2-compact-invariant_of-result-goal {𝓁}
+impl-Database-S-2-compact-invariant_of-result gen known =
+  let f = known.fields_of-self in
+  let np = known.borrow-copy_tree.new in
+  let r = known.copy_tree-root.result in
+  let out = known.borrow-put_pages.new in
+  let cp : (np, r) ≡ copy f.pages (suc f.root) f.root [] =
+    grind (known.copy_tree-root.ensures.value, known.deref.ensures.value, known.new-pages.ensures.value) in
+  let fa : fitall np ≡ true = grind (known.pages_fit.ensures.value, known.deref-2.ensures.value, known.if-not-pages_fit.is) in
+  let oe : out ≡ cfile f.txid r np =
+    grind (known.put_pages.ensures.value, known.deref-3.ensures.value, known.append-2.ensures.elements,
+      known.append.ensures.elements, known.slot_bytes-s0.ensures.value, known.slot_bytes-s1.ensures.value,
+      known.magic_bytes-out.ensures.value, known.len.ensures.value, append_assoc) in
+  let B = gen.T-Storage.bytes in
+  let co = compact-opens f.txid f.root f.pages np r (drop (length out) (B known.args.into)) cp
+    known.invariant_of-self.good.0 (grind (known.ranges-fields_of-self.self-txid)) (grind (known.len.range, known.len.ensures.value)) fa in
+  let bw : B known.borrow-write.new ≡ out ++ drop (length out) (B known.args.into) =
+    grind (known.write.ensures.value, known.in-Ok.is, known.deref-4.ensures.value, put-start (B known.args.into) out) in
+  let bs : B known.borrow-sync.new ≡ B known.borrow-write.new = grind (known.sync.ensures.value, known.in-Ok-sync.is) in
+  let en : known.end.result ≡ length (cfile f.txid r np) =
+    grind (known.end.is, known.len-2.ensures.value, oe) in
+  let L = gen.T-Storage.log in
+  let ls : L known.borrow-sync.new ≡ L known.borrow-write.new ++ [ Sync ] =
+    grind (known.sync.ensures.value, known.in-Ok-sync.is) in
+  let st : settled (L known.borrow-sync.new) ≡ true = ap settled ls ∙ settled-snoc (L known.borrow-write.new) in
+  record { good = (co.1, λ _. (grind (bs, bw, oe, co.0, en), st)) }
+
+pub impl-Database-S-2-compact-returns {𝓁} : impl-Database-S-2-compact-returns-goal {𝓁}
+impl-Database-S-2-compact-returns gen known =
+  let f = known.fields_of-self in
+  let np = known.borrow-copy_tree.new in
+  let r = known.copy_tree-root.result in
+  let out = known.borrow-put_pages.new in
+  let cp : (np, r) ≡ copy f.pages (suc f.root) f.root [] =
+    grind (known.copy_tree-root.ensures.value, known.deref.ensures.value, known.new-pages.ensures.value) in
+  let fa : fitall np ≡ true = grind (known.pages_fit.ensures.value, known.deref-2.ensures.value, known.if-not-pages_fit.is) in
+  let oe : out ≡ cfile f.txid r np =
+    grind (known.put_pages.ensures.value, known.deref-3.ensures.value, known.append-2.ensures.elements,
+      known.append.ensures.elements, known.slot_bytes-s0.ensures.value, known.slot_bytes-s1.ensures.value,
+      known.magic_bytes-out.ensures.value, known.len.ensures.value, append_assoc) in
+  let co = compact-opens f.txid f.root f.pages np r [] cp
+    known.invariant_of-self.good.0 (grind (known.ranges-fields_of-self.self-txid)) (grind (known.len.range, known.len.ensures.value)) fa in
+  let en : known.end.result ≡ length (cfile f.txid r np) =
+    grind (known.end.is, known.len-2.ensures.value, oe) in
+  let cs : cstate (f.slot, f.txid, f.root, f.pages, f.end) ≡ (0, f.txid, r, np, length (cfile f.txid r np)) =
+    grind (cp) in
+  grind (known.fields_of-self.is, cs, en, co.2)

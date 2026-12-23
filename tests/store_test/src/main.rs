@@ -119,6 +119,8 @@ struct Counts {
     steps: u64,
     images: u64,
     failed: u64,
+    compactions: u64,
+    saved: u64,
 }
 
 /// Cuts the writes of one commit, from the bytes before it to the bytes after it.
@@ -317,10 +319,11 @@ fn main() {
             lines.push(line);
         }
     }
-    let mut c = Counts { steps: 0, images: 0, failed: 0 };
+    let mut c = Counts { steps: 0, images: 0, failed: 0, compactions: 0, saved: 0 };
     let mut cases = 0u64;
     let mut commits = 0u64;
     let mut seed = 88u64;
+    let mut beside: Option<String> = None;
     match dir {
         None => {
             first_write(&mut c);
@@ -330,12 +333,18 @@ fn main() {
                 run(&w, &mut ph, &mut c, &mut cases, &mut commits, &mut seed, &|| MemStorage::new(), &|db| {
                     let bytes = bytes_of_mem(&db.into_storage());
                     MemStorage::from_bytes(&bytes)
-                }, &|s: &MemStorage| Some(bytes_of_mem(s)), &|s: &MemStorage| Some(history_of(s)));
+                }, &|s: &MemStorage| Some(bytes_of_mem(s)), &|s: &MemStorage| Some(history_of(s)),
+                &|db: Database<MemStorage>| db.compact(MemStorage::new()).ok().expect("a compaction"));
             }
         }
         Some(d) => {
             std::fs::create_dir_all(&d).expect("a folder for the files");
             let file = format!("{}/store.rdb", d);
+            // A file of someone else's beside the store, with a name that looks like a leftover: open and
+            // compact_file have to leave it as it is.
+            let other = format!("{}/store.rdb.new", d);
+            std::fs::write(&other, b"not the store's").expect("a file beside the store");
+            beside = Some(other.clone());
             let mut ph: Phase<FileStorage> = Phase::Gone;
             for line in &lines {
                 let w = words(line);
@@ -347,11 +356,22 @@ fn main() {
                 }, &move |db| {
                     drop(db);
                     FileStorage::open(&f3).ok().expect("the file again")
-                }, &|_s: &FileStorage| None, &|_s: &FileStorage| None);
+                }, &|_s: &FileStorage| None, &|_s: &FileStorage| None,
+                &|db: Database<FileStorage>| db.compact_file().ok().expect("a compaction of the file"));
             }
         }
     }
     println!("{} cases, {} steps compared, {} commits, {} crash images", cases, c.steps, commits, c.images);
+    println!("{} compactions, {} bytes given back", c.compactions, c.saved);
+    if let Some(other) = &beside {
+        match std::fs::read(other) {
+            Ok(b) if b == b"not the store's" => println!("the file store.rdb.new beside the store is as it was"),
+            _ => {
+                c.failed += 1;
+                println!("the file store.rdb.new beside the store is gone or changed");
+            }
+        }
+    }
     println!("{} failed", c.failed);
     if c.failed == 0 {
         println!("all steps and crash images pass");
@@ -369,6 +389,7 @@ fn run<S: Storage + Drop>(
     reopen: &dyn Fn(Database<S>) -> S,
     bytes: &dyn Fn(&S) -> Option<Vec<u8>>,
     history: &dyn Fn(&S) -> Option<Vec<Ev>>,
+    compact: &dyn Fn(Database<S>) -> Database<S>,
 ) {
     let op = w[0].as_slice();
     let mut want: Option<String> = None;
@@ -403,7 +424,31 @@ fn run<S: Storage + Drop>(
                 log_crashes(&b, &h[n0..], r.is_ok(), &old, &new, c, seed);
                 crashes(&b, &a, c, seed);
             }
-            Phase::Idle(db)
+            if *commits % 7 == 0 {
+                // A compaction: the same map, no more bytes, and it opens again to the same map. Later steps go on
+                // from it.
+                let d0 = dump(&db);
+                let (size0, want) = (db.size(), db.compacted_size());
+                let db2 = compact(db);
+                c.compactions += 1;
+                c.saved += size0 - db2.size();
+                if dump(&db2) != d0 || db2.size() > size0 || db2.size() != want {
+                    c.failed += 1;
+                    println!("a compaction changed the store");
+                }
+                match Database::open(reopen(db2)) {
+                    Ok(db3) => {
+                        if dump(&db3) != d0 {
+                            c.failed += 1;
+                            println!("a compacted store opens to another map");
+                        }
+                        Phase::Idle(db3)
+                    }
+                    Err(_) => panic!("a compacted store does not open"),
+                }
+            } else {
+                Phase::Idle(db)
+            }
         }
         (b"I", Phase::Writing(mut tx)) => {
             let t = tx.open_table(NAMES[table_no(&w[1])]);

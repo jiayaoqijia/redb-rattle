@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Crashes a real file system under the store, with the kernel's dm-log-writes target.
 
-Run as root on Linux: python3 run.py FS_CRASH_PROGRAM WORKDIR FSTYPE COMMITS SEED
+Run as root on Linux: python3 run.py FS_CRASH_PROGRAM WORKDIR FSTYPE COMMITS SEED [COMPACT_EVERY]
 
 1. Two loop files in WORKDIR: the data device, zeroed, and the log device. dm-log-writes over them records every write,
    flush and FUA that reaches the data device, in the order in which they complete.
@@ -14,6 +14,9 @@ Run as root on Linux: python3 run.py FS_CRASH_PROGRAM WORKDIR FSTYPE COMMITS SEE
    disk's volatile cache, also images that keep only some of the writes since the last flush (writes with FUA are
    always kept). Each image is mounted (the file system replays its journal), and `fs_crash read` opens the store with
    the proved program. It has to hold the state of commit N or of commit N+1.
+5. With COMPACT_EVERY, after every that many commits the program compacts the file (`compact_file`: a new file, synced,
+   renamed over the old one, and the folder synced). A compaction keeps the map, so a crash during one has to leave the
+   state of the commit before it; the points between the marks `kN` and `zN` are counted apart.
 
 It prints the counts. It removes its mounts, devices and loop files at the end, also after an error.
 """
@@ -63,6 +66,7 @@ def apply(img, entries, sectorsize):
 
 def main():
     prog, work, fstype, commits, seed = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
+    every = int(sys.argv[6]) if len(sys.argv) > 6 else 0
     size_mb = 64 if fstype == 'ext4' else 320
     os.makedirs(work, exist_ok=True)
     data, log, mnt = f'{work}/data.img', f'{work}/log.img', f'{work}/mnt'
@@ -91,12 +95,19 @@ def main():
         sh('mount', '-t', fstype, dev, mnt); mounted.append(mnt)
         w = subprocess.Popen([prog, 'write', f'{mnt}/store.rdb', str(seed)], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, text=True)
-        states = []
+        states, sizes = [], []
         for n in range(commits + 1):
             line = w.stdout.readline().split()
             assert line and line[0] == 'STATE' and int(line[1]) == n, line
             states.append(line[2])
             sh('dmsetup', 'message', name, '0', 'mark', f'c{n}')
+            if every and n and n % every == 0 and n < commits:
+                sh('dmsetup', 'message', name, '0', 'mark', f'k{n}')
+                w.stdin.write('compact\n'); w.stdin.flush()
+                line = w.stdout.readline().split()
+                assert line and line[0] == 'COMPACTED' and int(line[1]) == n and line[2] == states[n], line
+                sizes.append((int(line[3]), int(line[4])))
+                sh('dmsetup', 'message', name, '0', 'mark', f'z{n}')
             if n < commits:
                 w.stdin.write('\n'); w.stdin.flush()
         w.stdin.close(); w.wait()
@@ -123,13 +134,15 @@ def main():
             f.truncate(size_mb << 20)
         bf = open(base, 'r+b')
         done = 0          # the last commit that had returned before the point
-        counts = {'images': 0, 'old': 0, 'new': 0, 'failed': 0, 'subsets': 0}
+        counts = {'images': 0, 'old': 0, 'new': 0, 'failed': 0, 'subsets': 0, 'during': 0}
+        compacting = False  # between the marks kN and zN: during a compaction
         pending = []      # the writes since the last flush, which a crash may lose
         for k in range(len(entries)):
             e = entries[k]
             if e[0] & MARK:
                 if e[3].startswith('c'):
                     done = int(e[3][1:])
+                compacting = e[3].startswith('k')
                 continue
             pending.append(e)
             if e[0] & FLUSH:
@@ -159,6 +172,9 @@ def main():
                 if i > 0:
                     counts['subsets'] += 1
                 want_old, want_new = states[done], states[min(done + 1, len(states) - 1)]
+                if compacting:
+                    counts['during'] += 1
+                    want_new = want_old
                 if got and got[0] == 'STATE' and got[1] == want_old:
                     counts['old'] += 1
                 elif got and got[0] == 'STATE' and got[1] == want_new:
@@ -170,6 +186,10 @@ def main():
         print(f'{fstype}: {counts["images"]} crash images ({counts["subsets"]} with some pending writes dropped): '
               f'{counts["old"]} hold the commit that had returned, {counts["new"]} the next one, '
               f'{counts["failed"]} failed')
+        if every:
+            print(f'{fstype}: {len(sizes)} compactions, file bytes before and after: '
+                  + ', '.join(f'{a} -> {b}' for a, b in sizes)
+                  + f'; {counts["during"]} of the images are of points during a compaction')
         if counts['failed']:
             sys.exit(1)
     finally:

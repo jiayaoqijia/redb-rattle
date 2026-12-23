@@ -5,7 +5,8 @@
 //
 // `fs_crash write FILE SEED`: creates the store in FILE with `FileStorage`, prints `STATE 0 HASH`, and then, for each
 // line that it reads, commits one transaction of random inserts and removes and prints `STATE n HASH`. HASH is a
-// 64-bit FNV-1a hash of everything that the store holds, table by table.
+// 64-bit FNV-1a hash of everything that the store holds, table by table. A line `compact` instead compacts the file
+// with `compact_file` and prints `COMPACTED n HASH SIZE NEWSIZE`.
 //
 // `fs_crash read FILE`: prints `NOFILE` if there is no FILE, `ERROR` if it does not open, or else `STATE HASH`.
 
@@ -68,8 +69,19 @@ fn write(path: &str, seed: u64) {
     out.lock().flush().unwrap();
     let mut n = 0u64;
     for line in std::io::stdin().lock().lines() {
-        if line.is_err() {
-            break;
+        let line = match line {
+            Ok(it) => it,
+            Err(_) => break,
+        };
+        if line == "compact" {
+            let before = db.size();
+            db = match db.compact_file() {
+                Ok(it) => it,
+                Err(_) => panic!("a compaction failed"),
+            };
+            println!("COMPACTED {} {:016x} {} {}", n, hash(&db), before, db.size());
+            out.lock().flush().unwrap();
+            continue;
         }
         n += 1;
         let mut tx = db.begin_write();

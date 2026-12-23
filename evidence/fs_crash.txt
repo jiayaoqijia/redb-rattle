@@ -12,3 +12,27 @@ The same, ext4 60 1, with the sync between the pages and the slot left out of co
 proved = False in a copy of the repository:
 ext4: 675 log entries, 61 states, replay of the whole log equals the device: True
 ext4: 1549 crash images (988 with some pending writes dropped): 483 hold the commit that had returned, 177 the next one, 889 failed
+
+With compactions, compact_file after every 10 commits (marks kN and zN around each):
+
+python3 run.py fs_crash WORK ext4 60 3 10
+ext4: 874 log entries, 61 states, replay of the whole log equals the device: True
+ext4: 1962 crash images (1212 with some pending writes dropped): 1783 hold the commit that had returned, 179 the next one, 0 failed
+ext4: 5 compactions, file bytes before and after: 904273 -> 48294, 1034952 -> 89526, 1251384 -> 126519, 987768 -> 142788, 1256877 -> 161110; 270 of the images are of points during a compaction
+
+python3 run.py fs_crash WORK xfs 30 4 10
+xfs: 397 log entries, 31 states, replay of the whole log equals the device: True
+xfs: 500 crash images (286 with some pending writes dropped): 414 hold the commit that had returned, 86 the next one, 0 failed
+xfs: 2 compactions, file bytes before and after: 867993 -> 45026, 982831 -> 76947; 30 of the images are of points during a compaction
+
+The same, ext4 60 3 10, with compact_file compacting in place (FileStorage::open of the file itself, no rename;
+an unconfined function, so the build is proved):
+ext4: 499 log entries, 61 states, replay of the whole log equals the device: True
+ext4: 859 crash images (484 with some pending writes dropped): 667 hold the commit that had returned, 181 the next one, 11 failed
+
+After compact_file took the store by value, kept the path of its FileStorage, and wrote PATH.redb-rattle-compact:
+
+python3 run.py fs_crash WORK ext4 30 5 10
+ext4: 466 log entries, 31 states, replay of the whole log equals the device: True
+ext4: 984 crash images (606 with some pending writes dropped): 894 hold the commit that had returned, 90 the next one, 0 failed
+ext4: 2 compactions, file bytes before and after: 736181 -> 42454, 1351810 -> 91333; 126 of the images are of points during a compaction

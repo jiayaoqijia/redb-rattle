@@ -56,6 +56,10 @@ let pairs = rx.range(&t, b"a", &Some(b"c".to_vec()));   // keys from "a", before
   store is broken: it gives `Broken` to later commits, and holds the last commit. Open the storage again to see which
   state the file kept. `Full` means the transaction numbers ran out.
 - Keys and values are byte strings, ordered byte by byte with a prefix first, as `&[u8]` in the crate.
+- `db.compact(MemStorage::new())` gives a store with the same map in a second storage, with only the pages that the
+  root reaches; `db.compact_file()` does it for a store in a file, by a new file `PATH.redb-rattle-compact` renamed
+  over the old one. It takes `db` by value; after an error, open the path again. `db.size()` and
+  `db.compacted_size()` say how much it would give back.
 
 ## What the contracts say
 
@@ -71,6 +75,7 @@ The model of a store is `(storage, state, map, broken)`, and of a write transact
 | A crash at any point of a commit leaves the old map or the new one, and after the last sync the new state: `commit`'s clause `crash`, from `commit-steps` and `commit-crash` | `Crash` |
 | The bytes that a commit leaves open to the new state: `commit-ok` | `Crash` |
 | Decoders read back what the encoders write: `dpages-enc`, `dslot-enc` | `Codec`, `Crash` |
+| A compaction keeps the map, `mapof np r ≡ mapof pages root`, and its bytes open to it: `compact-opens`, from `content-copy` | `Compact` |
 
 `put_back` in the example is a whole proof: `insert` then `get` of the same key gives the value, and every other key
 keeps its value.
@@ -78,7 +83,9 @@ keeps its value.
 ## Limits
 
 - `open` reads and checks the whole file, so it takes time and memory in its size.
-- Pages are never freed or reused: every write adds pages, and the file grows with each commit.
+- Pages are never freed or reused in place: every write adds pages, and the file grows with each commit until
+  `compact`, which needs room for a second copy while it runs. That a crash during the rename of `compact_file`
+  leaves the old file or the new one is tested, not proved.
 - One writer. A write transaction owns the store, so reads happen between write transactions.
 - The crash clause speaks of the storage's ghost `log` of writes and syncs. It assumes what a sync promises, that a
   torn write stays in its range, and that a torn slot fails its 64-bit FNV-1a checksum; see SOUNDNESS.

@@ -390,6 +390,23 @@ fresh = magic ++ encslot 1 0 1 ++ encslot 0 0 1 ++ encpages [ Leaf [] ]
 abbrev pub mapof : Pages → ℕ → Map
 mapof pg r = ocase (content pg r) [] (λ m. m)
 
+-- A copy of the tree from page `i` of `pg` to the end of `out`, children before parents, going down at most `n` pages:
+-- the new pages and the place of the copy of `i`. Only the pages that the tree reaches are copied.
+abbrev pub copyk : (ℕ → Pages → Pages × ℕ) → Entries → Pages → Pages × Entries
+copyk f [] out = (out, [])
+copyk f (e ∷ es) out = ((copyk f es (f e.1 out).0).0, (e.0, (f e.1 out).1) ∷ (copyk f es (f e.1 out).0).1)
+
+abbrev pub copy : Pages → ℕ → ℕ → Pages → Pages × ℕ
+copy pg zero i out = (out, 0)
+copy pg (suc n) i out = pcase (get_elem? pg i) (out, 0) (λ m. (out ++ [ Leaf m ], length out))
+  (λ es. ((copyk (λ c o. copy pg n c o) es out).0 ++ [ Branch (copyk (λ c o. copy pg n c o) es out).1 ],
+    length (copyk (λ c o. copy pg n c o) es out).0))
+
+-- The bytes of a compacted store: the header, slot 0 with the transaction `t`, the root `r` and `c` pages, an empty
+-- slot 1, and the pages.
+abbrev pub cfile : ℕ → ℕ → Pages → Bytes
+cfile t r pg = magic ++ encslot t r (length pg) ++ encslot 0 0 0 ++ encpages pg
+
 -- What a read of all the bytes gives: the bytes, unless the storage can fail.
 abbrev pub ReadAll : Bytes → Bool → Result Bytes Error → Type 0
 ReadAll b faulty (Ok v) = v ≡ b
@@ -511,6 +528,23 @@ mod _ {S : Type 0} where
   Created b faulty (Err Broken) = ⊥
   Created b faulty (Err NoTable) = ⊥
   Created b faulty (Err Full) = ⊥
+
+-- The state of a compacted store, from the state `d`: slot 0, the same transaction, the copy of the tree, and the end of
+-- the copy's bytes.
+abbrev pub cstate : State → State
+cstate d = (0, d.1, (copy d.3 (suc d.2) d.2 []).1, (copy d.3 (suc d.2) d.2 []).0,
+  length (cfile d.1 (copy d.3 (suc d.2) d.2 []).1 (copy d.3 (suc d.2) d.2 []).0))
+
+-- What `compact` gives, from the state `d` and the map `m` of the store and whether the new storage can fail: the
+-- compacted state, with the same map; an error from a write or a sync; or `Full` if the copied pages can't be written.
+mod _ {S : Type 0} where
+  abbrev pub Compacted : State → Map → Bool → Result (S × State × Map × Bool) Error → Type 0
+  Compacted d m faulty (Ok db) = (db.1 ≡ cstate d) × (db.2 ≡ m) × (db.3 ≡ false)
+  Compacted d m faulty (Err Io) = faulty ≡ true
+  Compacted d m faulty (Err Full) = fitall (copy d.3 (suc d.2) d.2 []).0 ≡ false
+  Compacted d m faulty (Err Corrupted) = ⊥
+  Compacted d m faulty (Err Broken) = ⊥
+  Compacted d m faulty (Err NoTable) = ⊥
 
 -- What opening a table in a read transaction gives: the table if a write transaction has opened it.
 abbrev pub TableOpened : Map → Bytes → Result Bytes Error → Type 0

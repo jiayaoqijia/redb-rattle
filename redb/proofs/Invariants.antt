@@ -6,12 +6,12 @@ from Rattle.alloc.crate.declarations use vec-Vec-Value, alloc-Global-Value
 from Rattle.core.crate.declarations use slice-RefSlice-Value, option-Option-Value
 from Rattle.redb.contracts use Page-Value
 from Rattle.redb.types use Page
-from Rattle.redb.crate.given use key_before-given, key_same-given, copy_bytes-given, map_get-given, map_put-given, map_del-given, route-given, look-given, copy_entries-given, map_range-given, walk_into-given, put_u64-given, put_bytes-given, put_page-given, put_pages-given, fnv64-given, get_pairs-given, get_entries-given, get_pages-given, get_bytes-given, pairs_sorted-given, pairs_bounded-given, copy_pairs-given, check_kids-given, copy_range-given, join_bytes-given, table_pairs-given, pairs_fit-given, entries_fit-given, pages_fit-given, run_events-given
+from Rattle.redb.crate.given use key_before-given, key_same-given, copy_bytes-given, map_get-given, map_put-given, map_del-given, route-given, look-given, copy_entries-given, map_range-given, walk_into-given, put_u64-given, put_bytes-given, put_page-given, put_pages-given, fnv64-given, get_pairs-given, get_entries-given, get_pages-given, get_bytes-given, pairs_sorted-given, pairs_bounded-given, copy_pairs-given, check_kids-given, copy_range-given, join_bytes-given, table_pairs-given, pairs_fit-given, entries_fit-given, pages_fit-given, run_events-given, copy_tree-given
 from Rattle.redb.crate.given use write_in-given
 from Rattle.redb.specs use before, same, get, put, del, change, Bytes, Map, route as sroute, look as slook, range as srange, walk as swalk, walks as swalks, le, encpairs, encents, encpages, fnv, ocase, dpairs, dents, dpages, Entries, Pages, sorted, bounded, kids, kid, both, tview, fitpairs, fitents, fitall
 from RattleGenerated.Prelude use None, Some, ◌*◌, ◌⊎◌, ◌∷◌, List, ℕ, ◌≡◌, ◌<◌, ◌≤◌, ◌-◌, ◌+◌, ◌++◌, length, drop, take, true, false, Bool, Option
 from native.List use get_elem?
-from Rattle.redb.specs use run, inb
+from Rattle.redb.specs use run, inb, copy, copyk
 
 -- From `i` on, the keys compare as the whole keys do, and they agree before `i`.
 abbrev pub key_before {𝓁} : key_before-given {𝓁, _}
@@ -265,3 +265,14 @@ write_in = record {
     × (now.bs.now ≡ now.args.bs.now);
   loop-i-measure = λ now. length now.bs - now.i;
 }
+
+-- The copies of the children so far.
+abbrev pub copy_tree {𝓁} : copy_tree-given {𝓁, _}
+copy_tree = record {
+  loop-j = λ now. ((now.out.old, now.kids) ≡ copyk (λ c o. copy now.pages.now (now.n - 1) c o) (take now.j now.es.now) now.args.out.old)
+    × (now.j ≤ length now.es.now);
+  loop-j-measure = λ now. length now.es - now.j;
+}
+
+abbrev pub copy_tree-size : RefValue (List Page-Value) → ℕ → ℕ → MutValue (vec-Vec-Value Page-Value alloc-Global-Value) → ℕ
+copy_tree-size pages n i out = n

@@ -394,6 +394,39 @@ pub fn walk_into(pages: &[Page], n: usize, i: u64, out: &mut Vec<(Vec<u8>, Vec<u
     }
 }
 
+/// Copies the tree from page `i` to the end of `out`, children before parents, going down at most `n` pages, as `copy`
+/// gives it: only the pages that the tree reaches. Gives the place of the copy of `i`.
+#[total]
+pub fn copy_tree(pages: &[Page], n: usize, i: u64, out: &mut Vec<Page>) -> u64
+    ensures { (out.new, result) ≡ specs.copy pages.now n i out.old }
+{
+    if n == 0 {
+        return 0;
+    }
+    if i >= pages.len() as u64 {
+        return 0;
+    }
+    match &pages[i as usize] {
+        Page::Leaf(m) => {
+            let at = out.len() as u64;
+            out.push(Page::Leaf(copy_pairs(m)));
+            at
+        }
+        Page::Branch(es) => {
+            let mut kids: Vec<(Vec<u8>, u64)> = Vec::new();
+            let mut j = 0;
+            while j < es.len() {
+                let c = copy_tree(pages, n - 1, es[j].1, out);
+                kids.push((copy_bytes(&es[j].0), c));
+                j += 1;
+            }
+            let at = out.len() as u64;
+            out.push(Page::Branch(kids));
+            at
+        }
+    }
+}
+
 /// Adds `n` as 8 bytes, the low byte first, as `u64` gives them.
 #[total]
 pub fn put_u64(out: &mut Vec<u8>, n: u64)
@@ -1272,6 +1305,68 @@ impl<'a, S: Storage> Model for ReadTransaction<'a, S> {
 }
 
 impl<S: Storage + Drop> Database<S> {
+    /// Compacts the store into `into`: writes there, from its start, a header and only the pages that the root
+    /// reaches, renumbered with children before parents, then syncs it, and gives the store there. It holds the same
+    /// map, with the same transaction number. `self` and its storage are not touched, so a crash leaves them whole.
+    /// `into` should be empty: bytes past the new end are left there, and not read. An error from a write or a sync
+    /// of `into`, or `Full` if the copied pages can't be written.
+    #[total]
+    pub fn compact<T: Storage + Drop>(&self, into: T) -> Result<Database<T>, Error>
+        ensures { specs.Compacted self.now.1 self.now.2 (T-Storage.faulty into) result }
+        ensures bytes {
+            (db : _) → result ≡ Ok db →
+              T-Storage.bytes db.0 ≡ specs.put_at (T-Storage.bytes into) 0 (specs.cfile db.1.1 db.1.2 db.1.3)
+        }
+    {
+        let mut into = into;
+        let mut pages = Vec::new();
+        let root = copy_tree(&self.pages, self.root as usize + 1, self.root, &mut pages);
+        if !pages_fit(&pages, 0) {
+            return Err(Error::Full);
+        }
+        let mut out = magic_bytes();
+        let mut s0 = slot_bytes(self.txid, root, pages.len() as u64);
+        out.append(&mut s0);
+        let mut s1 = slot_bytes(0, 0, 0);
+        out.append(&mut s1);
+        put_pages(&mut out, &pages, 0);
+        match into.write(0, &out) {
+            Ok(_) => {}
+            Err(e) => return Err(e),
+        }
+        match into.sync() {
+            Ok(_) => {}
+            Err(e) => return Err(e),
+        }
+        let end = out.len() as u64;
+        Ok(Database { storage: into, slot: 0, txid: self.txid, root, pages, end, broken: false })
+    }
+
+    /// Where the bytes of the store end: the size of its file, unless bytes past the end were left there.
+    #[total]
+    pub fn size(&self) -> u64
+        ensures { result ≡ self.now.1.4 }
+    {
+        self.end
+    }
+
+    /// The size that `compact` would give: the header and the pages that the root reaches. The difference to `size`
+    /// is what a compaction gives back; working it out copies those pages in memory.
+    #[total]
+    pub fn compacted_size(&self) -> u64
+        ensures { result ≡ (specs.cstate self.now.1).4 }
+    {
+        let mut pages = Vec::new();
+        let root = copy_tree(&self.pages, self.root as usize + 1, self.root, &mut pages);
+        let mut out = magic_bytes();
+        let mut s0 = slot_bytes(self.txid, root, pages.len() as u64);
+        out.append(&mut s0);
+        let mut s1 = slot_bytes(0, 0, 0);
+        out.append(&mut s1);
+        put_pages(&mut out, &pages, 0);
+        out.len() as u64
+    }
+
     /// A read transaction of what the last commit left.
     #[total]
     pub fn begin_read(&self) -> ReadTransaction<'_, S>
@@ -1652,11 +1747,45 @@ fn file_open(path: &str) -> Option<(std::fs::File, Vec<u8>)> {
     }
 }
 
+/// The name of the file that `compact_file` writes before it renames it: `path` with `.redb-rattle-compact` after it,
+/// a name that only this library uses.
+#[unconfined]
+fn new_name(path: &str) -> String {
+    let mut name = String::from(path);
+    name.push_str(".redb-rattle-compact");
+    name
+}
+
+/// Removes what a crash during `compact_file` may leave: the file `path.redb-rattle-compact`, if it is there, and no
+/// other.
+#[unconfined]
+fn file_remove_new(path: &str) {
+    let _ = std::fs::remove_file(new_name(path));
+}
+
+/// Renames the file `from` over `to`, then syncs the folder of `to`, so that the new name stays after a crash. Not
+/// proved: it calls the operating system.
+#[unconfined]
+fn file_rename(from: &str, to: &str) -> bool {
+    if std::fs::rename(from, to).is_err() {
+        return false;
+    }
+    let parent = match std::path::Path::new(to).parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => std::path::PathBuf::from("."),
+    };
+    match std::fs::File::open(&parent) {
+        Ok(dir) => dir.sync_all().is_ok(),
+        Err(_) => false,
+    }
+}
+
 /// Storage in a file, as the crate's `FileBackend`, with a copy of its bytes in memory. Its methods call the operating
 /// system, so their contracts are assumed, not proved: the tests check them.
 #[derive(Drop)]
 pub struct FileStorage {
     file: std::fs::File,
+    path: String,
     mirror: Vec<u8>,
     log: Vec<Event>,
 }
@@ -1694,15 +1823,54 @@ impl Storage for FileStorage {
 
 impl FileStorage {
     /// Opens or creates the file at `path`, with an empty history, so what it holds counts as synced only after the
-    /// store's first sync. When it makes the file, it syncs the folder that holds it. Not total: it calls the operating
-    /// system, which may not return.
+    /// store's first sync. When it makes the file, it syncs the folder that holds it. First it removes
+    /// `path.redb-rattle-compact`, which a crash during `compact_file` may leave, if it is there; no other file. It keeps
+    /// `path`, for `compact_file`. Not total: it calls the operating system, which may not return.
     #[unconfined]
     #[partial]
     pub fn open(path: &str) -> Result<FileStorage, Error> {
+        file_remove_new(path);
         match file_open(path) {
-            Some((file, bytes)) => Ok(FileStorage { file, mirror: bytes, log: Vec::new() }),
+            Some((file, bytes)) => Ok(FileStorage { file, path: String::from(path), mirror: bytes, log: Vec::new() }),
             None => Err(Error::Io),
         }
+    }
+}
+
+impl Database<FileStorage> {
+    /// Compacts the store in its file, at the path that its `FileStorage` was opened with: removes
+    /// `path.redb-rattle-compact` if it is there, compacts into a new file of that name (which `compact` syncs), closes
+    /// the old file, renames the new one over `path`, and syncs the folder. A crash before the rename leaves the old
+    /// file whole; after it, the new one, whole. It takes the store by value, so that nothing can commit into the old
+    /// file after it lost its name. Gives the store in the new file. On an error the store is gone: open `path` again,
+    /// which holds the old store or, if the error came after the rename, the compacted one; `open` removes a leftover
+    /// new file. Not total: it calls the operating system, and the rename is the operating system's promise, which is
+    /// tested, not proved.
+    #[unconfined]
+    #[partial]
+    pub fn compact_file(self) -> Result<Database<FileStorage>, Error> {
+        let path = String::from(self.storage.path.as_str());
+        file_remove_new(&path);
+        let tmp = new_name(&path);
+        let into = match FileStorage::open(&tmp) {
+            Ok(it) => it,
+            Err(e) => return Err(e),
+        };
+        let db = match self.compact(into) {
+            Ok(it) => it,
+            Err(e) => {
+                file_remove_new(&path);
+                return Err(e);
+            }
+        };
+        drop(self);
+        if !file_rename(&tmp, &path) {
+            return Err(Error::Io);
+        }
+        // The new file has the old one's name now.
+        let mut db = db;
+        db.storage.path = path;
+        Ok(db)
     }
 }
 
