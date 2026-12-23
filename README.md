@@ -55,7 +55,9 @@
 > slot is found by its 64-bit FNV-1a checksum, which is assumed not to collide.
 > **Tested, not proved:** that the store answers as the crate does: 2,000 random scripts of transactions, with
 > 315,423 steps, give the same answers as `redb` 5.0.1. That a crash leaves the old or the new state: 1,613,713 crash
-> images of 7,329 commits, from cuts of each write and from the storage's history, open as the theorem says.
+> images of 7,329 commits, from cuts of each write and from the storage's history, open as the theorem says. On a
+> real file system, ext4 and xfs on Linux, 2,123 crash images replayed from the kernel's record of the disk's writes
+> open to the old or the new commit; see [Crashes of a real file system](#crashes-of-a-real-file-system).
 > `FileStorage`'s calls to the operating system.
 > **Own file format:** the crate's format, with its region allocator and its table tree, was too much, so the file
 > format is this library's own. Files of the crate do not open here, and the comparison is of behaviour, not bytes.
@@ -63,9 +65,8 @@
 > durability levels, concurrent readers during a write, and more than one writer. See
 > [What is missing](#what-is-missing).
 > **Limits:** `open` reads the whole file, and pages are never reused, so the file grows with each commit. The storage
-> keeps the history of its writes in memory, which the crash clause speaks of, so it holds about twice the file. A
-> crash soon after `FileStorage::open` makes a new file can lose the file, since its folder is not synced. Slower than
-> the crate at an insert and a get; a commit of 10 keys takes less time here, but does less work, see
+> keeps the history of its writes in memory, which the crash clause speaks of, so it holds about twice the file. Slower
+> than the crate at an insert and a get; a commit of 10 keys takes less time here, but does less work, see
 > [Benchmarks](#benchmarks).
 
 `redb` is an embedded key-value store in pure Rust. Its idea is a copy-on-write B-tree: a commit writes new pages and
@@ -253,7 +254,8 @@ The model takes for granted:
 - **A torn slot is found only by its checksum:** the theorem assumes that torn bytes fail the 64-bit FNV-1a checksum
   of the slot. That is an assumption, not a fact: a checksum can collide, and torn bytes that pass it and name a root
   that decodes would open to some other state. The chance is small for one crash, and nothing here makes it zero.
-- **The file is there:** `FileStorage::open` does not sync the folder of a new file.
+- **The file is there:** `FileStorage::open` syncs the folder of a file that it makes, so that the name stays after a
+  crash. That Linux keeps what `fsync` of a file and of its folder promise is tested below, not proved.
 
 A failed write or sync makes the store broken: it then refuses commits, and opening the storage again shows which of
 the two the file kept. `create` writes a new store into empty storage, or over a start of a new store's bytes, which
@@ -347,6 +349,7 @@ redb/               the store: src, specs, proofs; redb/lemmas has the theorems
 example/            the example above
 tests/oracle/       runs random scripts of transactions through redb 5.0.1, and writes each step with its answer
 tests/store_test/   replays each script here, cuts each commit's writes, and compares
+tests/fs_crash/     crashes ext4 or xfs under the store, from the kernel's record of a loop device's writes
 bench/              the benchmark, and bench/rust for the crate
 evidence/           the planted bugs
 ```
@@ -389,6 +392,39 @@ With `--file build/files`, the same scripts run on `FileStorage`, and each reope
 0 failed
 all steps and crash images pass
 ```
+
+### Crashes of a real file system
+
+[`tests/fs_crash/run.py`](tests/fs_crash/run.py) crashes a real file system under the store. It needs Linux and root,
+so it is not in the quickstart. The kernel's `dm-log-writes` target records every write, flush and FUA that reaches a
+loop device. A file system is made on it and mounted, and the proved program
+[`tests/fs_crash`](tests/fs_crash/src/main.rs) makes a store there with `FileStorage` and commits random transactions;
+after each commit returns, the script puts a mark in the record. Replaying the whole record has to give the device's
+bytes. Then, at every entry after the store was made, it makes a crash image: all the writes up to that point, and two
+more that keep only some of the writes since the last flush, as a disk's volatile cache may lose them (writes with FUA
+are kept). Each image is mounted, so that the file system replays its journal, and the proved program opens the store.
+It has to hold the commit that had returned last, or the next one:
+
+```
+ext4: 751 log entries, 61 states, replay of the whole log equals the device: True
+ext4: 1653 crash images (1016 with some pending writes dropped): 1472 hold the commit that had returned, 181 the next one, 0 failed
+xfs: 379 log entries, 31 states, replay of the whole log equals the device: True
+xfs: 470 crash images (270 with some pending writes dropped): 382 hold the commit that had returned, 88 the next one, 0 failed
+```
+
+The test can fail. With the commit's first sync left out, built without its proofs in a copy of the repository, 889 of
+1,549 crash images of ext4 open to neither state.
+
+```bash
+sudo python3 tests/fs_crash/run.py bazel-bin/tests/fs_crash/fs_crash /tmp/redb-fs-crash ext4 60 1
+sudo python3 tests/fs_crash/run.py bazel-bin/tests/fs_crash/fs_crash /tmp/redb-fs-crash xfs 30 2
+```
+
+What it can't show: it ran on one Linux kernel, 7.0, over loop devices, so a real disk that tears a sector, or that
+says a flush is done before it is, is not covered. Between two flushes it tries the whole prefix and two random subsets
+of the writes, not every subset, and it never tears a single write. A write that ext4 or xfs makes durable on its own,
+such as the name of a new file after `fsync` of the file, would hide a missing sync of the folder, so it does not show
+that the folder sync is needed, only that nothing is lost with it.
 
 ### Planted bugs
 

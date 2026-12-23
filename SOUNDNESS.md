@@ -93,8 +93,8 @@ The theorem takes this for granted about the disk:
   [`redb/specs/Lib.antt`](redb/specs/Lib.antt): the 32 bytes are the old slot, the new slot, or bytes that `dslot`
   rejects). A checksum of 64 bits can collide: torn bytes that pass it and name a page count and root that also
   decode to a tree would open to a state that is neither. Nothing here makes that impossible, only unlikely.
-- **The file is where it was.** `FileStorage::open` does not sync the directory of a new file, so a crash soon after
-  it can lose the file itself, and the theorem does not cover that.
+- **The file is where it was.** `FileStorage::open` syncs the folder of a file that it makes. That the operating
+  system keeps the name after that, as `fsync` of a folder promises, is assumed.
 
 A failed write or sync makes the store broken, so it takes no more commits, and the program can open the storage
 again to see which of the two the file kept.
@@ -114,7 +114,7 @@ again to see which of the two the file kept.
 |:--|:--|
 | Do the definitions say what the crate does? | Random scripts of transactions give the same answers as redb 5.0.1; see the README |
 | Does `FileStorage` do what its contract says? | It keeps a copy in memory, and its methods are proved against that copy; the calls to the operating system are tested |
-| Does a crash of a real disk leave only what the model allows? | Crash tests cut the file at every byte of each commit's writes, in memory and with files; see the README |
+| Does a crash of a real disk leave only what the model allows? | Crash images of ext4 and xfs on Linux, replayed from the kernel's record of a loop device's writes, open to the old or the new commit; see the README |
 | Can a torn slot pass its checksum? | Nothing. See above |
 | Is it fast? | [Benchmarks](README.md#benchmarks), and nothing is proved |
 | Can a program run out of memory or stack? | Nothing. Either one ends the program, and the theorem allows that |
