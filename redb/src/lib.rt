@@ -1620,13 +1620,30 @@ fn file_sync(file: &std::fs::File) -> bool {
     file.sync_data().is_ok()
 }
 
-/// Opens or creates the file at `path` for reading and writing, with its bytes. Not proved: it calls the operating
-/// system.
+/// Opens or creates the file at `path` for reading and writing, with its bytes. When it makes the file, it syncs the
+/// folder that holds it, so that the file stays after a crash. Not proved: it calls the operating system.
 #[unconfined]
 fn file_open(path: &str) -> Option<(std::fs::File, Vec<u8>)> {
-    let mut file = match std::fs::OpenOptions::new().read(true).write(true).create(true).open(path) {
-        Ok(it) => it,
-        Err(_) => return None,
+    let made = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(path);
+    let mut file = match made {
+        Ok(it) => {
+            let parent = match std::path::Path::new(path).parent() {
+                Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+                _ => std::path::PathBuf::from("."),
+            };
+            let synced = match std::fs::File::open(&parent) {
+                Ok(dir) => dir.sync_all().is_ok(),
+                Err(_) => false,
+            };
+            if !synced {
+                return None;
+            }
+            it
+        }
+        Err(_) => match std::fs::OpenOptions::new().read(true).write(true).open(path) {
+            Ok(it) => it,
+            Err(_) => return None,
+        },
     };
     let mut bytes = Vec::new();
     match std::io::Read::read_to_end(&mut file, &mut bytes) {
@@ -1677,8 +1694,8 @@ impl Storage for FileStorage {
 
 impl FileStorage {
     /// Opens or creates the file at `path`, with an empty history, so what it holds counts as synced only after the
-    /// store's first sync. It does not sync the folder of a new file. Not total: it calls the operating system, which
-    /// may not return.
+    /// store's first sync. When it makes the file, it syncs the folder that holds it. Not total: it calls the operating
+    /// system, which may not return.
     #[unconfined]
     #[partial]
     pub fn open(path: &str) -> Result<FileStorage, Error> {

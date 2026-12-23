@@ -1,0 +1,14 @@
+tests/fs_crash/run.py on Linux 7.0, dm-log-writes over loop devices, the proved program tests/fs_crash:
+
+python3 run.py fs_crash WORK ext4 60 1
+ext4: 751 log entries, 61 states, replay of the whole log equals the device: True
+ext4: 1653 crash images (1016 with some pending writes dropped): 1472 hold the commit that had returned, 181 the next one, 0 failed
+
+python3 run.py fs_crash WORK xfs 30 2
+xfs: 379 log entries, 31 states, replay of the whole log equals the device: True
+xfs: 470 crash images (270 with some pending writes dropped): 382 hold the commit that had returned, 88 the next one, 0 failed
+
+The same, ext4 60 1, with the sync between the pages and the slot left out of commit_events, built with
+proved = False in a copy of the repository:
+ext4: 675 log entries, 61 states, replay of the whole log equals the device: True
+ext4: 1549 crash images (988 with some pending writes dropped): 483 hold the commit that had returned, 177 the next one, 889 failed
